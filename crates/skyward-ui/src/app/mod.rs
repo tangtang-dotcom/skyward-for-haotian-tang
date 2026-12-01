@@ -36,6 +36,7 @@ use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 
 mod act;
 mod backup;
+mod charging;
 mod decrypt;
 mod draw;
 mod entry;
@@ -64,6 +65,7 @@ mod wipe;
 mod wlan;
 
 pub use backup::*;
+pub use charging::*;
 pub use decrypt::*;
 pub use entry::*;
 pub use filesystem::*;
@@ -197,6 +199,8 @@ pub enum Screen {
     Modules,
     /// One module: what it says of itself and what can be done with it.
     ModuleInfo,
+    /// How fast the phone is let to charge, and what the charger is doing.
+    Charge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,6 +630,13 @@ pub enum Effect {
     /// Merge the update that waits in the slot the phone runs from,
     /// telling how it goes with [`App::set_update`].
     Merge,
+    /// Read the charger again, as the charge page comes up, so it shows what
+    /// the charger is doing now.
+    ChargeWatch,
+    /// Take in the charge step chosen on the charge page: it reaches the
+    /// phone at the next start of the recovery, which starts that step's
+    /// programs.
+    ChargeStep(ChargeMode),
 }
 
 /// Where a finger came down on the glass, in screen pixels: kept to compare

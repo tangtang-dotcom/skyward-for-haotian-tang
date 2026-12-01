@@ -1902,6 +1902,8 @@ pub enum Caption {
     Sun,
     /// A phone between the lines of its shaking.
     Vibrate,
+    /// A thermometer, its column showing.
+    Thermometer,
 }
 
 /// Card with a monochrome icon caption, a slider, and an optional row below.
@@ -1940,6 +1942,17 @@ pub fn slider_card(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, caption: Capt
                     let (a, b) = if k % 2 == 0 { (0.0, out) } else { (out, 0.0) };
                     c.line(x + a, pair[0], x + b, pair[1], m.dp(1.8), t.pal.mono_icon);
                 }
+            }
+        }
+        Caption::Thermometer => {
+            // A tube and its bulb, the column filled between them, and the
+            // small ticks the tube is read by.
+            c.stroke_round_rect(scx - m.dp(3.0), lcy - m.dp(9.2), m.dp(6.0), m.dp(13.0), m.dp(3.0), m.dp(1.8), t.pal.mono_icon);
+            c.fill_circle(scx, lcy + m.dp(4.2), m.dp(4.2), t.pal.mono_icon);
+            c.line(scx, lcy - m.dp(2.0), scx, lcy + m.dp(4.2), m.dp(2.4), t.pal.mono_icon);
+            for k in 0..3 {
+                let y = lcy - m.dp(6.4) + k as f32 * m.dp(3.0);
+                c.line(scx + m.dp(3.0), y, scx + m.dp(5.4), y, m.dp(1.2), t.pal.mono_icon);
             }
         }
     }

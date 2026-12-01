@@ -136,6 +136,27 @@ pub fn volts(uv: u64) -> String {
     format!("{:.2}V", uv as f64 / 1e6)
 }
 
+/// An input current given in microamps, to the milliamp or the hundredth of
+/// an amp: `1234mA`, `1.20A`.
+pub fn amps(ua: u64) -> String {
+    if ua < 1_000_000 {
+        format!("{:.0}mA", ua as f64 / 1e3)
+    } else if ua % 1_000_000 == 0 {
+        format!("{}A", ua / 1_000_000)
+    } else {
+        format!("{:.2}A", ua as f64 / 1e6)
+    }
+}
+
+/// A power given in tenths of a watt: `20W`, `5.5W`.
+pub fn watts(tenths: u32) -> String {
+    if tenths % 10 == 0 {
+        format!("{}W", tenths / 10)
+    } else {
+        format!("{:.1}W", tenths as f64 / 10.0)
+    }
+}
+
 /// The kernel's battery health in the language; a state it does not list
 /// shows as reported.
 pub fn health(l: Lang, h: &str) -> String {

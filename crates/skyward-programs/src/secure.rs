@@ -34,6 +34,14 @@ const EMBEDDED: &str = "eSE";
 /// Android's secure element service, which in the system an app serves and
 /// in a recovery the recovery does.
 const ELEMENT_SERVICE: &str = skyward_omapi::SERVICE;
+/// Xiaomi's own charging service, which settles how fast the phone is let
+/// to charge where the installed system names it.
+const CHARGING: &str = "vendor.xiaomi.hardware.micharge.IMiCharge/default";
+/// The program that keeps the charger's secret: the one that makes the
+/// charger verify the battery and go on to the adjustable protocol.
+const SECRET: &str = "batterysecret";
+/// Where the phone keeps the programs its vendor partition carries.
+const VENDOR_PROGRAMS: &str = "/vendor/bin";
 
 /// Which of a service the recovery asks: the one every phone has.
 const INSTANCE: &str = "default";
@@ -181,8 +189,11 @@ enum Ready {
 /// phone with a weaver, load the driver its secure element takes, start
 /// what the weaver reaches its secure element through, serving Android's
 /// secure element service where that is what it goes through, and the
-/// weaver; and start the boot control.
-pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
+/// weaver; and start the boot control. On a phone whose installed system
+/// names Xiaomi's charging service, `charging` starts it and `verifying`
+/// starts the program that keeps the charger's secret: those settle how
+/// fast the phone is let to charge.
+pub fn steps(phone: &Phone, charging: bool, verifying: bool) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
     if let Some(listeners) = named(phone, LISTENERS)? {
@@ -225,7 +236,56 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
     let registers = besides(phone, program, &boot, alone);
     start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+
+    // Xiaomi's charging service: started where the installed system names it,
+    // so the kernel is told the battery passed its check and goes on to the
+    // adjustable protocol.
+    if charging
+        && described(phone, Kind::Aidl, CHARGING).is_some()
+        && let Ok(program) = behind(phone, "the charging service", CHARGING, |file| file.contains("micharge"))
+    {
+        let registers = besides(phone, program, CHARGING, alone);
+        start(&mut out, started(phone, program, Ready::Service(CHARGING.into()), registers));
+    }
+    // The charger's secret keeper, which makes the charger verify the battery
+    // and go on to the adjustable protocol: started where the phone names it,
+    // or where its vendor partition carries it.
+    if verifying
+        && let Some(secret) = secret(phone)
+    {
+        start(&mut out, secret);
+    }
     Ok(out)
+}
+
+/// The program that keeps the charger's secret, where the phone's installed
+/// system names it or its vendor partition carries it. One that names its own
+/// program is started as that program; one that only carries `batterysecret`
+/// is started from there, as it stands beside the phone's other vendor
+/// programs.
+fn secret(phone: &Phone) -> Option<Started> {
+    if let Ok(Some(program)) = named(phone, SECRET) {
+        return Some(started(phone, program, Ready::Nothing, Vec::new()));
+    }
+    let path = format!("{VENDOR_PROGRAMS}/{SECRET}");
+    Path::new(&path).is_file().then(|| {
+        Started::from(Service {
+            path: path.clone(),
+            args: Vec::new(),
+            libraries: libraries_of(&path, phone.bundle.as_deref()),
+            oneshot: false,
+            ready_property: None,
+            ready_service: None,
+            registers: Vec::new(),
+            description: None,
+            ready_hardware_service: None,
+            when: None,
+            user: None,
+            groups: Vec::new(),
+            capabilities: Vec::new(),
+            sockets: Vec::new(),
+        })
+    })
 }
 
 /// The description that tells of the service `name`, where it is the one

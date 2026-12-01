@@ -1,4 +1,5 @@
 use crate::aod;
+use crate::charge;
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
@@ -37,7 +38,7 @@ use skyward_sys::sleep::{Sleeper, Slept};
 use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
-    App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
+    App, Asked, BackupAt, ChargeMode, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
     RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
     INSTALL_UNFINISHED, USB_DRIVE,
@@ -47,6 +48,11 @@ use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::Keeper;
 use skyward_ui::surface::kms::KmsSurface;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
+
+/// How long into a start the thermal guard waits before it reads the
+/// battery, so a phone that started warm is not stepped down on its first
+/// reading alone.
+const THERMAL_SETTLE_MS: u64 = 60_000;
 use skyward_vab::{Merge, Standing};
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
@@ -1164,6 +1170,12 @@ struct Pages<'a> {
     /// When the battery was asked for at once, after a uevent; the phone
     /// stays awake until it is read.
     asked: Option<Instant>,
+    /// The charging nodes have been described in the kernel log this start,
+    /// so they are not described again on every reading.
+    charge_said: bool,
+    /// Whether the charger was giving power the last time it was read, so a
+    /// charger plugged in or pulled out is described once, as it changes.
+    charge_present: bool,
     /// Whether the panel's frame memory has been blacked out for an off
     /// panel; cleared once a real frame is shown again.
     blanked: bool,
@@ -1444,6 +1456,8 @@ impl<'a> Pages<'a> {
             readings,
             read_at,
             asked: None,
+            charge_said: false,
+            charge_present: false,
             blanked: false,
             rested_at: None,
             doze: cfg.aod.as_ref().map(aod::Panel::new),
@@ -1727,7 +1741,7 @@ impl<'a> Pages<'a> {
     fn take_readings(&mut self, now: u64) -> Result<()> {
         for reading in self.readings.taken() {
             match reading {
-                Reading::Battery(battery, at) => {
+                Reading::Battery(battery, charge, at) => {
                     if self.asked.is_some_and(|asked| at >= asked) {
                         self.asked = None;
                     }
@@ -1739,6 +1753,7 @@ impl<'a> Pages<'a> {
                         self.info.battery = battery;
                         self.app.refresh();
                     }
+                    self.charge_taken(charge, now)?;
                 }
                 Reading::All(all, at) => {
                     if self.asked.is_some_and(|asked| at >= asked) {
@@ -2672,6 +2687,84 @@ impl Pages<'_> {
         Ok(())
     }
 
+    /// Describe the charging nodes once, as the charge page opens, and ask
+    /// for the battery and the charger together.
+    fn charge_watch(&mut self, _now: u64) -> Result<()> {
+        if !self.charge_said {
+            self.charge_said = true;
+            charge::describe();
+        }
+        self.readings.ask();
+        self.asked = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Take in what the charger was giving alongside the battery reading, keep
+    /// it, and step the charge down where the battery ran too warm. The nodes
+    /// are described once, and again when a charger comes or goes.
+    fn charge_taken(&mut self, charge: crate::readings::Charge, now: u64) -> Result<()> {
+        if !self.charge_said {
+            charge::describe();
+        }
+        let present = charge.is_some();
+        self.charge_said = true;
+        if present != self.charge_present {
+            self.charge_present = present;
+            charge::describe();
+        }
+        self.app.set_charge_state(charge);
+        self.app.state.battery_temp = charge::temperature();
+        self.thermal_guard(now)
+    }
+
+    /// Step the charge down one step where the battery passed the limit, keep
+    /// the new step, and start the recovery again so the next start charges at
+    /// it. Only where a step that runs a service is kept and the guard is on.
+    fn thermal_guard(&mut self, now: u64) -> Result<()> {
+        if !self.app.state.thermal_guard || !self.app.state.charge_mode.guarded() {
+            return Ok(());
+        }
+        if now < THERMAL_SETTLE_MS {
+            return Ok(());
+        }
+        let Some(temp) = self.app.state.battery_temp else {
+            return Ok(());
+        };
+        let limit = i32::from(self.app.state.thermal_limit) * 10;
+        if temp < limit {
+            return Ok(());
+        }
+        let Some(cooler) = self.app.state.charge_mode.stepped_down() else {
+            return Ok(());
+        };
+        self.app.state.charge_mode = cooler;
+        let kept = self.app.settings();
+        skyward_sys::kmsg(&format!(
+            "the battery is at {} and the charge steps down to {}: starting the recovery again",
+            skyward_ui::fmt::degrees(temp),
+            cooler.name()
+        ))?;
+        match settings::write(&kept) {
+            Ok(()) => self.keeper.written(kept),
+            Err(e) => {
+                skyward_sys::kmsg(&format!("the settings were not kept: {e:#}"))?;
+                self.keeper.failed();
+                return Ok(());
+            }
+        }
+        power(Target::Recovery)?;
+        Ok(())
+    }
+
+    /// Say that the charge step chosen takes effect the next time the recovery
+    /// starts, rather than at once.
+    fn charge_step(&mut self, mode: ChargeMode) -> Result<()> {
+        skyward_sys::kmsg(&format!(
+            "the charge step is {}: it takes effect at the next start of the recovery",
+            mode.name()
+        ))
+    }
+
     /// Do what a page asks for, and give what the pages ask for in answer
     /// to it.
     fn effect(&mut self, fx: Effect, now: u64) -> Result<Vec<Effect>> {
@@ -2698,6 +2791,8 @@ impl Pages<'_> {
             }
             Effect::ShellTo(folder) => self.shell_to(&folder, now)?,
             Effect::Haptic => self.click()?,
+            Effect::ChargeWatch => self.charge_watch(now)?,
+            Effect::ChargeStep(mode) => self.charge_step(mode)?,
             Effect::Ticks => self.ticks()?,
             // The panel shows the last frame drawn, which is what is
             // saved; one that cannot be is the page's to report.

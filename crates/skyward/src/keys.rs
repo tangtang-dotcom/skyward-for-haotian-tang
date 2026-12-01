@@ -34,14 +34,14 @@ pub struct Found {
 /// `libraries` is where the libraries the phone's partitions were built
 /// against are opened, on a phone that carries them as a bundle of their
 /// own: each of its programs is given the folder among its own.
-pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found> {
+pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>, mode: skyward_ui::app::ChargeMode) -> Result<Found> {
     let mut phone = read(slot, libraries)?;
     let unnamed = naming::steps(&phone)?;
     if !unnamed.is_empty() {
         name(&unnamed)?;
         phone = read(slot, libraries)?;
     }
-    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
+    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone, mode.charging_service(), mode.secret_keeper()) })
 }
 
 /// The phone as the partitions of the slot's installed system describe it,
@@ -120,10 +120,27 @@ fn drive(driver: &Driver, modules: &[PathBuf]) -> Result<()> {
 /// own services have registered and before the weaver that reaches its
 /// secure element through it starts. Each program names every folder its
 /// libraries are looked for in.
-pub fn start(steps: &[Step], modules: &[PathBuf]) -> Result<()> {
+pub fn start(steps: &[Step], mode: skyward_ui::app::ChargeMode, modules: &[PathBuf]) -> Result<()> {
     for step in steps {
         match step {
-            Step::Start(program) => crate::services::start(std::slice::from_ref(program.as_ref()), None)?,
+            Step::Start(program) => {
+                // Xiaomi's charging services only run as the step `mode` keeps:
+                // the charging service on the fast steps, the secret keeper on
+                // the fastest. Both are started beside the chain, so a step not
+                // kept leaves them out rather than starting them anyway.
+                let settles = settles_the_charge(&program.service.path);
+                let wanted = if !settles {
+                    true
+                } else if program.service.path.contains("micharge") {
+                    mode.charging_service()
+                } else {
+                    mode.secret_keeper()
+                };
+                if settles && !wanted {
+                    continue;
+                }
+                crate::services::start(std::slice::from_ref(program.as_ref()), None)?;
+            }
             Step::Drive(driver) => drive(driver, modules)?,
             Step::ServeElements => {
                 let readers = skyward_omapi::start()?;
@@ -132,6 +149,17 @@ pub fn start(steps: &[Step], modules: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The tail of the program that keeps the charger's secret: what tells it
+/// from the phone's other programs, so a step that keeps it can find it.
+const KEEPER_TAIL: &str = concat!("/", "batterysecret");
+
+/// Whether `path` is one of the programs that settle how fast the phone is
+/// let to charge: Xiaomi's charging service, or the one that keeps the
+/// charger's secret. Those are the two the charge step decides between.
+pub fn settles_the_charge(path: &str) -> bool {
+    path.contains("micharge") || path.ends_with(KEEPER_TAIL)
 }
 
 /// What `steps` are, a line each, as the `keys` command prints them.

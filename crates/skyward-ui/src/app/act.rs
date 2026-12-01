@@ -64,6 +64,24 @@ impl App {
                 self.state.aod_style = self.state.aod_style.next();
                 self.refresh();
             }
+            // A charge step is one of a set of three rather than a switch:
+            // tapping the one already kept changes nothing, and a kept one is
+            // the runtime's to write down and to reach the phone at the next
+            // start.
+            Action::Toggle(Switch::ChargeStep(mode)) => {
+                if self.state.charge_mode == mode {
+                    return Vec::new();
+                }
+                self.state.charge_mode = mode;
+                self.refresh();
+                return vec![Effect::ChargeStep(mode)];
+            }
+            // The thermal guard is shown only where a step guarded, so the
+            // plain step turns it away rather than flipping a switch the page
+            // keeps from offering.
+            Action::Toggle(Switch::ThermalGuard) if !self.state.charge_mode.guarded() => {
+                return Vec::new();
+            }
             Action::Toggle(switch) => {
                 let on = match switch {
                     Switch::Vibrate => &mut self.state.vibrate,
@@ -76,7 +94,10 @@ impl App {
                     Switch::RememberPassword => &mut self.state.remember_password,
                     Switch::AlwaysOn => &mut self.state.always_on,
                     Switch::DoubleTap => &mut self.state.double_tap,
-                    Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
+                    Switch::ThermalGuard => &mut self.state.thermal_guard,
+                    Switch::Wlan | Switch::SystemTimeZone | Switch::ChargeStep(_) => {
+                        unreachable!("the switch is turned above")
+                    }
                 };
                 *on = !*on;
                 let now_on = *on;

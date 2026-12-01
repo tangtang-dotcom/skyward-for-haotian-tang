@@ -2,6 +2,72 @@
 
 use super::*;
 
+/// The least and most the battery's temperature limit may be set to, in
+/// whole degrees, and the one a recovery starts with.
+pub const THERMAL_LIMIT_LEAST: u8 = 40;
+pub const THERMAL_LIMIT_MOST: u8 = 55;
+pub const THERMAL_LIMIT_DEFAULT: u8 = 45;
+
+/// How fast the phone is let to charge: which of Xiaomi's own programs the
+/// recovery starts, which are decided once as it starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChargeMode {
+    /// Neither service runs, so the kernel holds the current at the ceiling
+    /// it sets an unchecked battery: the slowest, and the coolest.
+    #[default]
+    Plain,
+    /// Xiaomi's charging service runs, so the kernel is told the battery
+    /// passed its check.
+    Fast,
+    /// The charger's secret keeper runs as well, so the charger may be
+    /// verified and go on to the adjustable protocol.
+    Fastest,
+}
+
+impl ChargeMode {
+    /// Each step, in the order the page lists them.
+    pub const ALL: [ChargeMode; 3] = [ChargeMode::Plain, ChargeMode::Fast, ChargeMode::Fastest];
+
+    /// What the step is called in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            ChargeMode::Plain => "plain",
+            ChargeMode::Fast => "fast",
+            ChargeMode::Fastest => "fastest",
+        }
+    }
+
+    /// The step `name` names, if it names one.
+    pub fn named(name: &str) -> Option<ChargeMode> {
+        ChargeMode::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    /// Whether this step starts Xiaomi's charging service.
+    pub fn charging_service(self) -> bool {
+        matches!(self, ChargeMode::Fast | ChargeMode::Fastest)
+    }
+
+    /// Whether this step starts the charger's secret keeper.
+    pub fn secret_keeper(self) -> bool {
+        matches!(self, ChargeMode::Fastest)
+    }
+
+    /// The step below this one, or none at the plain step.
+    pub fn stepped_down(self) -> Option<ChargeMode> {
+        match self {
+            ChargeMode::Plain => None,
+            ChargeMode::Fast => Some(ChargeMode::Plain),
+            ChargeMode::Fastest => Some(ChargeMode::Fast),
+        }
+    }
+
+    /// Whether a charge at this step can warm the battery enough for the
+    /// thermal guard to have any say over it.
+    pub fn guarded(self) -> bool {
+        !matches!(self, ChargeMode::Plain)
+    }
+}
+
 /// A module Magisk or KernelSU installed: a folder under
 /// `/data/adb/modules` with a `module.prop`, off by a `disable` file and
 /// to go by a `remove` file.
@@ -233,6 +299,17 @@ pub struct State {
     pub skyward_job: Option<SkywardJob>,
     /// How fast data went over the network joined in the last second.
     pub traffic: Traffic,
+    /// What the charger is giving, as the runtime last read it.
+    pub charge: ChargeNow,
+    /// How warm the battery is, in tenths of a degree, as last read.
+    pub battery_temp: Option<i32>,
+    /// How fast the phone is let to charge.
+    pub charge_mode: ChargeMode,
+    /// The charge is stepped down when the battery passes the limit below.
+    pub thermal_guard: bool,
+    /// The battery temperature, in whole degrees Celsius, past which the
+    /// charge is stepped down.
+    pub thermal_limit: u8,
 }
 
 impl Default for State {
@@ -331,6 +408,11 @@ impl Default for State {
             skyward_check: SkywardCheck::Idle,
             skyward_job: None,
             traffic: Traffic::default(),
+            charge: ChargeNow::default(),
+            battery_temp: None,
+            charge_mode: ChargeMode::default(),
+            thermal_guard: true,
+            thermal_limit: THERMAL_LIMIT_DEFAULT,
         }
     }
 }

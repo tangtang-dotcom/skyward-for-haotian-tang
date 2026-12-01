@@ -23,6 +23,8 @@ mod keys;
 mod merge;
 #[cfg(target_os = "android")]
 mod modules;
+#[cfg(any(target_os = "android", test))]
+mod charge;
 #[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
@@ -298,14 +300,14 @@ fn main() -> Result<()> {
             let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
             let libraries = secure::libraries()?;
             services::start(&services, libraries.as_deref())?;
-            keys::start(&keys::found(slot, libraries.as_deref())?.steps?, &module_folders(&cfg)?)?;
+            keys::start(&keys::found(slot, libraries.as_deref(), charging_mode())?.steps?, charging_mode(), &module_folders(&cfg)?)?;
             loop {
                 std::thread::park();
             }
         }
         #[cfg(target_os = "android")]
         Cmd::Keys => {
-            for line in keys::describe(&keys::found(booted_slot()?, secure::libraries()?.as_deref())?.steps?) {
+            for line in keys::describe(&keys::found(booted_slot()?, secure::libraries()?.as_deref(), charging_mode())?.steps?) {
                 println!("{line}");
             }
             Ok(())
@@ -455,7 +457,7 @@ fn main() -> Result<()> {
             // keys are read from the partitions again, as it read them;
             // where they do not show, it started none.
             let mut programs = cfg.services.clone();
-            match booted_slot().and_then(|slot| keys::found(slot, secure::libraries()?.as_deref())?.steps) {
+            match booted_slot().and_then(|slot| keys::found(slot, secure::libraries()?.as_deref(), charging_mode())?.steps) {
                 Ok(steps) => programs.extend(keys::programs(&steps)),
                 Err(e) => eprintln!("the programs of the phone's keys are not known: {e:#}"),
             }
@@ -531,6 +533,23 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 /// read from the partitions just mounted: on the 13 Ultra, the touchscreen
 /// driver and the touch processing. Of the programs the configuration
 /// names, only those this phone's build of the hardware runs are started.
+/// How fast the phone is let to charge, as the settings kept it. The default
+/// stands where the file cannot be read, the phone then charging the slow,
+/// safe way until a step is chosen.
+#[cfg(target_os = "android")]
+fn charging_mode() -> skyward_ui::app::ChargeMode {
+    match settings::read() {
+        Ok(kept) => kept
+            .settings()
+            .and_then(|kept| skyward_ui::app::ChargeMode::named(&kept.charge_mode))
+            .unwrap_or_default(),
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("the charge step is not read, and the default is used: {e:#}"));
+            skyward_ui::app::ChargeMode::default()
+        }
+    }
+}
+
 /// The programs that use the phone's keys come after them, as `found`
 /// among the phone's partitions: where what the partitions say could not
 /// be made out, the phone's devices are up before that is said.
@@ -640,7 +659,32 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     for line in keys::describe(&steps) {
         skyward_sys::kmsg(&format!("for the phone's keys: {}", line.replace("\n  ", ", ")))?;
     }
-    keys::start(&steps, &module_folders(cfg)?)?;
+    // The programs that settle how fast the phone is let to charge are beside
+    // the chain that opens the data partition rather than ahead of it: what
+    // they need, the ADSP's glink, is up already, and the page reads the
+    // charger's nodes itself. Started on their own line, they do not join.
+    let (charging, rest): (Vec<_>, Vec<_>) = steps.into_iter().partition(|step| match step {
+        skyward_programs::secure::Step::Start(program) => keys::settles_the_charge(&program.service.path),
+        skyward_programs::secure::Step::ServeElements | skyward_programs::secure::Step::Drive(_) => false,
+    });
+    let folders = module_folders(cfg)?;
+    let folders_charge = folders.clone();
+    let mode = charging_mode();
+    if !charging.is_empty()
+        && let Err(e) = std::thread::Builder::new().name("the charge".into()).spawn(move || match keys::start(&charging, mode, &folders_charge) {
+            Ok(()) => {
+                let _ = skyward_sys::kmsg(&format!("the charge step kept is {}", mode.name()));
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("the programs that settle the charge did not start: {e:#}"));
+            }
+        })
+    {
+        skyward_sys::kmsg(&format!("the programs that settle the charge are started on this line instead: {e}"))?;
+        keys::start(&rest, mode, &folders)?;
+    } else {
+        keys::start(&rest, mode, &folders)?;
+    }
     agree_on_the_notes_key(&registering)
 }
 
@@ -994,7 +1038,7 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
             for m in &mounts.partitions {
                 skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
             }
-            let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
+            let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref(), charging_mode()));
             let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
             let programs = steps.map(keys::programs).unwrap_or_default();
             // Without them the screen still shows and the keys still work,

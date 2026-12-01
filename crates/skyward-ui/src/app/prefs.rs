@@ -11,6 +11,8 @@ pub enum Slider {
     Brightness,
     /// How strongly the motor taps.
     Vibration,
+    /// The battery temperature past which the charge is stepped down.
+    ThermalLimit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,11 @@ pub enum Switch {
     AlwaysOn,
     /// Two taps on the dark panel light it again.
     DoubleTap,
+    /// A charge step to keep: it decides which of Xiaomi's services the
+    /// recovery starts when the phone next starts.
+    ChargeStep(ChargeMode),
+    /// Step the charge down when the battery passes the temperature limit.
+    ThermalGuard,
 }
 
 /// How long the screen stays on with nothing touched, in milliseconds, in
@@ -384,15 +391,36 @@ impl App {
         match which {
             Slider::Brightness => self.state.brightness,
             Slider::Vibration => self.state.vibration,
+            Slider::ThermalLimit => {
+                let span = f32::from(THERMAL_LIMIT_MOST - THERMAL_LIMIT_LEAST);
+                (f32::from(self.state.thermal_limit - THERMAL_LIMIT_LEAST) / span).clamp(0.0, 1.0)
+            }
         }
     }
 
     /// Set a slider to `level` of its span, the brightness no lower than
     /// its floor, and draw the slider at `track` on the page again.
     pub(super) fn set_level(&mut self, t: &Theme, which: Slider, track: Rect, level: f32) {
+        // The temperature limit is held in whole degrees, so the drag sets
+        // the nearest whole degree and the track is drawn at where that
+        // landed, not where the finger is.
+        if which == Slider::ThermalLimit {
+            let span = f32::from(THERMAL_LIMIT_MOST - THERMAL_LIMIT_LEAST);
+            let step = (level.clamp(0.0, 1.0) * span).round() as u8;
+            self.state.thermal_limit = (THERMAL_LIMIT_LEAST + step).min(THERMAL_LIMIT_MOST);
+            let value = self.level(which);
+            if let Some(fr) = self.frame.as_mut() {
+                fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.card);
+                widgets::slider(&mut fr.canvas, t, track.x, track.y, track.w, value);
+            }
+            self.layer = None;
+            self.dirty = true;
+            return;
+        }
         let value = match which {
             Slider::Brightness => &mut self.state.brightness,
             Slider::Vibration => &mut self.state.vibration,
+            Slider::ThermalLimit => unreachable!("the temperature limit is set above"),
         };
         *value = level.clamp(if which == Slider::Brightness { MIN_BRIGHTNESS } else { 0.0 }, 1.0);
         let value = *value;

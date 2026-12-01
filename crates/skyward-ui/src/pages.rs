@@ -5,6 +5,7 @@ use crate::app::{
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
+use crate::app::{ChargeMode, THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST};
 use crate::color::Rgba;
 use crate::editor;
 use crate::files;
@@ -111,6 +112,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::WlanAdd => wlan_add(cx),
         Screen::Modules => modules(cx),
         Screen::ModuleInfo => module_info(cx),
+        Screen::Charge => charge(cx),
     }
 }
 
@@ -292,6 +294,7 @@ pub fn home(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.among("模块管理", "模組管理", "Modules")).icon(SLATE, Icon::Layers),
+        Row::new(l.among("充电设置", "充電設定", "Charge settings")).icon(BLUE, Icon::Battery),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
     ]);
@@ -299,6 +302,7 @@ pub fn home(cx: &Ctx) -> Frame {
         Action::Open(Screen::Wipe),
         Action::Open(Screen::Advanced),
         Action::Open(Screen::Modules),
+        Action::Open(Screen::Charge),
         Action::Open(Screen::Settings),
         Action::Open(Screen::Reboot),
     ]));
@@ -306,6 +310,181 @@ pub fn home(cx: &Ctx) -> Frame {
     // away.
     let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
     Frame { back: false, fold: Some(fold), ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+}
+
+/// How fast the phone is let to charge, and what the charger is doing.
+pub fn charge(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let ch = &s.charge;
+    let b = cx.info.battery.as_ref();
+
+    // What the charger is giving, and the most it has given this charge.
+    let now = match ch.now {
+        Some(tenths) => fmt::watts(tenths),
+        None if b.is_some_and(|b| b.plugged) => l.among("读取中", "讀取中", "Reading").to_owned(),
+        None => l.among("未接充电器", "未接充電器", "No charger").to_owned(),
+    };
+    let most = match ch.most {
+        Some(tenths) => fmt::watts(tenths),
+        None => "\u{2014}".to_owned(),
+    };
+    let y = widgets::section_first(&mut c, t, f, top, l.among("现在", "現在", "Now"));
+    let rows = [Row::new(&now).icon(BLUE, Icon::Battery).trail(Trail::Value(&most))];
+    let list = widgets::list(&mut c, t, f, y, &rows);
+    let mut y = list.bottom;
+
+    // How fast the phone is let to charge: the programs that settle it are
+    // started as the recovery starts, so a step chosen here reaches the phone
+    // at the next start, and the page says so.
+    {
+        let steps = [
+            (
+                ChargeMode::Plain,
+                l.among("默认", "預設", "Default"),
+                l.among(
+                    "不启动充电服务，内核把电流限在它给未认证电池的上限，5W+。",
+                    "不啟動充電服務，核心把電流限在它給未認證電池的上限，5W+。",
+                    "Neither service runs, so the kernel holds the current at the ceiling it sets an unchecked battery: 5W+.",
+                ),
+            ),
+            (
+                ChargeMode::Fast,
+                l.among("快充", "快充", "Fast"),
+                l.among(
+                    "启动小米充电服务，内核被告知电池已通过认证，10W+。",
+                    "啟動小米充電服務，核心被告知電池已通過認證，10W+。",
+                    "Xiaomi's charging service runs, so the kernel is told the battery passed its check: 10W+.",
+                ),
+            ),
+            (
+                ChargeMode::Fastest,
+                l.among("超快充", "超快充", "Fastest"),
+                l.among(
+                    "再启动小米的认证进程，充电器通过校验后可升压到 PPS 档，40W+。",
+                    "再啟動小米的認證行程，充電器通過校驗後可升壓到 PPS 檔，40W+。",
+                    "Xiaomi's secret keeper runs as well, so the charger may be verified and the protocol go on to the adjustable kind: 40W+.",
+                ),
+            ),
+        ];
+        y = widgets::section(&mut c, t, f, y, l.among("充电档位", "充電檔位", "Charge step"));
+        let rows: Vec<Row> = steps
+            .iter()
+            .map(|(mode, name, detail)| Row::new(*name).subtitle(*detail).trail(Trail::Check(s.charge_mode == *mode)))
+            .collect();
+        let list = widgets::list(&mut c, t, f, y, &rows);
+        y = list.bottom;
+        // Every row is a hit, the one already chosen too: tapping the chosen
+        // one changes nothing, which is what `act` does with a step already kept.
+        for (i, (mode, _, _)) in steps.iter().enumerate() {
+            out.extend(hits(&list.rows[i..=i], &[Action::Toggle(Switch::ChargeStep(*mode))]));
+        }
+        y = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            y + t.m.dp(8.0),
+            l.among(
+                "档位在下次开机时生效：它决定 recovery 启动哪些小米服务，而这些服务只在启动时决定一次。",
+                "檔位在下次開機時生效：它決定 recovery 啟動哪些小米服務，而這些服務只在啟動時決定一次。",
+                "A step takes effect the next time the recovery starts: it decides which of Xiaomi's services the recovery starts, and those are decided once, as it starts.",
+            ),
+        );
+    }
+
+    // The thermal guard, above the charger it watches: how warm the battery
+    // may get before the charge is stepped down, and starting the recovery
+    // again to make the step take. Neither offered nor obeyed on the plain
+    // step, where nothing a charge draws can warm the battery enough to matter.
+    {
+        let guarded = s.charge_mode.guarded();
+        y = widgets::section(&mut c, t, f, y + t.m.dp(8.0), l.among("温控", "溫控", "Thermal guard"));
+        let span = f32::from(THERMAL_LIMIT_MOST - THERMAL_LIMIT_LEAST);
+        let level = (f32::from(s.thermal_limit - THERMAL_LIMIT_LEAST) / span).clamp(0.0, 1.0);
+        let label = format!("{} · {} °C", l.among("电池温度上限", "電池溫度上限", "Battery temperature limit"), s.thermal_limit);
+        let below = Row::new(l.among("超出后降低充电档位", "超出後降低充電檔位", "Step the charge down when past"))
+            .trail(Trail::Switch(s.thermal_guard && guarded));
+        let card = widgets::slider_card(&mut c, t, f, y + t.m.dp(8.0), Caption::Thermometer, &label, level, Some(below));
+        let lit = guarded && s.thermal_guard;
+        if lit {
+            out.push(Hit { rect: card.track, action: Action::Slider(Slider::ThermalLimit) });
+        }
+        if guarded && let Some(r) = card.below {
+            out.push(Hit { rect: r, action: Action::Toggle(Switch::ThermalGuard) });
+        }
+        y = card.bottom;
+        y = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            y + t.m.dp(8.0),
+            if guarded {
+                l.among(
+                    "开关和温度都是即时生效的：开启后温度才可调，调完就按新温度盯着，电池一到这个温度就把充电档位降一档，然后重启回 recovery 按新档位充电。默认档不启动任何服务，充电很慢，不会让电池过热，所以默认档下这一项不可调，也不生效。",
+                    "開關和溫度都是即時生效的：開啟後溫度才可調，調完就按新溫度盯著，電池一到這個溫度就把充電檔位降一檔，然後重啟回 recovery 按新檔位充電。預設檔不啟動任何服務，充電很慢，不會讓電池過熱，所以預設檔下這一項不可調，也不生效。",
+                    "The switch and the temperature both take at once: the limit may be set only while the guard is on, and it is watched as it is set, so a battery that reaches it has the charge stepped down there and then, starting the recovery again to charge at the new step. The default step starts no service at all, so its charge is slow enough not to overheat the battery: the guard is neither offered nor obeyed there.",
+                )
+            } else {
+                l.among(
+                    "默认档不启动任何服务，充电很慢，不会让电池过热，所以这一项不可调，也不生效。",
+                    "預設檔不啟動任何服務，充電很慢，不會讓電池過熱，所以這一項不可調，也不生效。",
+                    "The default step starts no service at all, so its charge is slow enough not to overheat the battery: this is neither offered nor obeyed there.",
+                )
+            },
+        );
+    }
+
+    // What the charger negotiated, and what it says it can give: the kernel's
+    // own words, left as it writes them.
+    let mut charger: Vec<(&str, String)> = Vec::new();
+    if let Some(protocol) = &ch.protocol {
+        charger.push((l.among("协议", "協定", "Protocol"), protocol.clone()));
+    }
+    if let Some(rated) = ch.rated {
+        charger.push((l.among("充电器标称", "充電器標稱", "Charger rated"), fmt::watts(rated * 10)));
+    }
+    if let Some(uv) = ch.volts {
+        charger.push((l.among("输入电压", "輸入電壓", "Input voltage"), fmt::volts(uv)));
+    }
+    if let Some(ua) = ch.amps {
+        charger.push((l.among("输入电流", "輸入電流", "Input current"), fmt::amps(ua)));
+    }
+    if !charger.is_empty() {
+        y = widgets::section(&mut c, t, f, y, l.among("充电器", "充電器", "Charger"));
+        y = widgets::info_card(&mut c, t, f, y, &charger);
+    }
+
+    // The battery being filled: what it is at, how warm it is, and its health.
+    if let Some(b) = b {
+        let mut cells = vec![(l.among("电量", "電量", "Level"), fmt::level(l, b))];
+        if let Some(v) = b.temp {
+            cells.push((l.among("温度", "溫度", "Temperature"), fmt::celsius(v)));
+        }
+        if let Some(v) = b.voltage {
+            cells.push((l.among("电池电压", "電池電壓", "Battery voltage"), fmt::volts(v)));
+        }
+        if let Some(h) = &b.health {
+            cells.push((l.among("健康", "健康狀態", "Health"), fmt::health(l, h)));
+        }
+        if let Some(v) = b.cycles {
+            cells.push((l.among("充电循环", "充電循環", "Charge cycles"), l.among(format!("{v} 次"), format!("{v} 次"), format!("{v}"))));
+        }
+        y = widgets::section(&mut c, t, f, y, l.among("电池", "電池", "Battery"));
+        y = widgets::info_card(&mut c, t, f, y, &cells);
+    }
+
+    // What the page cannot do, said plainly: the protocol is still the
+    // charger's and the kernel's to settle, and no figure is promised.
+    let note = l.among(
+        "档位只决定 recovery 启动哪些小米服务；能到多少功率仍由充电器与内核协商，并不保证达到某个数值。",
+        "檔位只決定 recovery 啟動哪些小米服務；能到多少功率仍由充電器與核心協商，並不保證達到某個數值。",
+        "A step settles which of Xiaomi's services the recovery runs: how much power comes of it is still the charger's and the kernel's to settle, and no particular figure is promised.",
+    );
+    y = widgets::footnote(&mut c, t, f, y + t.m.dp(10.0), note);
+
+    Frame::new(t, fit(c, t, y), out, l.among("充电设置", "充電設定", "Charge settings"), top)
 }
 
 /// The modules Magisk or KernelSU installed, each with a switch.
