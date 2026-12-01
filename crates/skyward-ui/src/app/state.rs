@@ -128,6 +128,8 @@ pub struct State {
     pub pattern: Vec<usize>,
     /// How far the swipe-to-confirm knob is dragged, 0 to 1.
     pub confirm: f32,
+    /// 控制中心摆的磁贴，按摆放的顺序。
+    pub tiles: Vec<crate::app::tiles::Tile>,
     pub install: Install,
     /// Where the package being installed comes from.
     pub source: Source,
@@ -334,6 +336,7 @@ impl Default for State {
             phone_logs: 0,
             pattern: Vec::new(),
             confirm: 0.0,
+            tiles: crate::app::tiles::DEFAULT.to_vec(),
             install: Install::Idle,
             source: Source::Computer,
             package_name: None,

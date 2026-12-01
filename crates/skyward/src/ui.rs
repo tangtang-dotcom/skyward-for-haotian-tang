@@ -1339,6 +1339,11 @@ impl<'a> Pages<'a> {
         // the taps are only felt while the panel stays in its doze.
         app.state.panel_dozes = cfg.aod.is_some();
         app.state.panel_taps = cfg.touch.double_tap && app.state.panel_dozes;
+        // The control centre's tiles kept from the starts before come back,
+        // or else the default twelve.
+        if let Some(tiles) = crate::tilesmem::read() {
+            app.state.tiles = tiles;
+        }
         // The credential an earlier start kept, where remembering is on. A
         // phone that turned remembering off, or forgot it, has none.
         app.state.remembered = if app.state.remember_password { crate::remembered::load() } else { None };
@@ -1708,7 +1713,14 @@ impl<'a> Pages<'a> {
                 // The power key held past its wait for volume down turns
                 // the screen off.
                 Effect::Ticks => self.ticks()?,
-                other => unreachable!("time passing asks for nothing but the motor, not {other:?}"),
+                // 截图磁贴的延时拍照：到点了才把拍照这件事交出来，交给
+                // 下面统一处理，和别的 effect 一样接着走。
+                other => {
+                    let mut queue = VecDeque::from(self.effect(other, now)?);
+                    while let Some(next) = queue.pop_front() {
+                        queue.extend(self.effect(next, now)?);
+                    }
+                }
             }
         }
         let unix = unix_now()?;
@@ -2828,6 +2840,14 @@ impl Pages<'_> {
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
             Effect::ReadModules => self.app.set_modules(modules::read()),
+            Effect::KeepTiles(tiles) => {
+                self.app.state.tiles = tiles;
+                match crate::tilesmem::write(&self.app.state.tiles) {
+                    Ok(()) => skyward_sys::kmsg("the control centre's tiles are kept for the starts that follow")?,
+                    Err(e) => skyward_sys::kmsg(&format!("the control centre's tiles are not kept: {e:#}"))?,
+                }
+                self.app.refresh();
+            }
             Effect::ModuleRemove(id, on) => {
                 ensure!(self.modules_worker.is_none(), "a module is being installed already");
                 if let Err(e) = modules::remove(&id, on) {

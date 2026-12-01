@@ -113,6 +113,14 @@ impl App {
         self.curtain.set(false, now);
         self.display_on = false;
         self.bright = full_brightness();
+        // 熄屏时把控制中心收回去，免得下次亮起点开就是半开的。
+        self.shade = 0.0;
+        self.shade_settle = None;
+        self.shade_last = None;
+        self.shade_speed = 0.0;
+        self.shade_press = None;
+        self.shade_editing = false;
+        self.shade_drag = None;
         match std::mem::replace(&mut self.drag, Drag::Idle) {
             Drag::Confirm { .. } => {
                 self.state.confirm = 0.0;

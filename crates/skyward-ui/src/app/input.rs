@@ -4,6 +4,229 @@
 use super::*;
 
 impl App {
+    /// A finger on the control centre, or one pulling it down from the top.
+    fn shade_touch(&mut self, ev: Touch, now: u64) -> Vec<Effect> {
+        let t = self.theme();
+        match ev {
+            Touch::Down(x, y) => {
+                // A new finger starts the sheet afresh: nothing of the last
+                // pull's inertia carries into it.
+                self.shade_settle = None;
+                self.shade_speed = 0.0;
+                self.shade_last = None;
+                // A finger anywhere the sheet does not reach puts it away:
+                // the page under it was being touched, not the sheet.
+                let sheet = shade_height(&t, self.state.tiles.len(), self.shade_editing) * self.shade;
+                if self.shade > 0.0 && y > sheet {
+                    self.close_shade();
+                    self.drag = Drag::Idle;
+                    return Vec::new();
+                }
+                if self.shade > 0.0
+                    && let Some((rect, hit)) = self.shade_hits.iter().find(|(r, _)| r.contains(x, y)).copied()
+                {
+                    match hit {
+                        ShadeHit::Brightness | ShadeHit::Vibration => {
+                            let which = if hit == ShadeHit::Brightness { Slider::Brightness } else { Slider::Vibration };
+                            self.shade_slider(which, rect, x);
+                            self.drag = Drag::Slider(which, rect);
+                        }
+                        // 编辑时按住磁贴就拎起来，手指一动就跟着走。
+                        ShadeHit::Tile(tile) if self.shade_editing => {
+                            if let Some(at) = self.state.tiles.iter().position(|&t| t == tile) {
+                                let grid = TileGrid::of(&t, self.shade_top());
+                                let (cx, cy) = grid.centre(at);
+                                let drag = TileDrag { tile, x: cx, y: cy, at };
+                                self.shade_drag = Some(drag);
+                                self.drag = Drag::TileDrag(drag);
+                            }
+                        }
+                        _ => self.shade_press = Some((hit, y)),
+                    }
+                    return Vec::new();
+                }
+                self.drag = Drag::Shade { start: y, from: self.shade };
+                Vec::new()
+            }
+            Touch::Move(x, y) => {
+                if let Drag::Slider(which, track) = self.drag {
+                    self.shade_slider(which, track, x);
+                    return Vec::new();
+                }
+                // 拖着一枚磁贴走：它跟着手指，落点那格由位置算。
+                if let Drag::TileDrag(mut drag) = self.drag {
+                    drag.x = x;
+                    drag.y = y;
+                    let grid = TileGrid::of(&t, self.shade_top());
+                    drag.at = grid.slot(x, y, self.state.tiles.len());
+                    self.shade_drag = Some(drag);
+                    self.drag = Drag::TileDrag(drag);
+                    self.dirty = true;
+                    return Vec::new();
+                }
+                // A finger that came down on a tile and then moved was pulling
+                // the sheet: the tile is not pressed after all.
+                if let Some((_, down)) = self.shade_press
+                    && (y - down).abs() > t.m.dp(14.0)
+                {
+                    self.shade_press = None;
+                    self.drag = Drag::Shade { start: down, from: self.shade };
+                }
+                if let Drag::Shade { start, from } = self.drag {
+                    let pulled = from * SHADE_PULL_DP + (y - start);
+                    let eased = if pulled > 0.0 { pulled * (1.0 - 0.22 * (pulled / SHADE_PULL_DP).min(1.0)) } else { pulled };
+                    self.shade = (eased / SHADE_PULL_DP).clamp(0.0, 1.0);
+                    if let Some((was_at, was_y)) = self.shade_last {
+                        let dt = now.saturating_sub(was_at) as f32 / 1000.0;
+                        if dt > 0.0005 {
+                            self.shade_speed = self.shade_speed * 0.55 + ((y - was_y) / dt) * 0.45;
+                        }
+                    }
+                    self.shade_last = Some((now, y));
+                    self.shade_settle = None;
+                    self.dirty = true;
+                }
+                Vec::new()
+            }
+            Touch::Up => {
+                let mut fx = Vec::new();
+                // 拖着的那一枚松手：落进手指现在指着的那一格。
+                if let Drag::TileDrag(drag) = self.drag {
+                    self.drag = Drag::Idle;
+                    self.shade_drag = None;
+                    if let Some(from) = self.state.tiles.iter().position(|&t| t == drag.tile) {
+                        let to = drag.at.min(self.state.tiles.len().saturating_sub(1));
+                        if from != to {
+                            let tile = self.state.tiles.remove(from);
+                            self.state.tiles.insert(to, tile);
+                        }
+                    }
+                    self.refresh();
+                    self.dirty = true;
+                    return vec![Effect::KeepTiles(self.state.tiles.clone())];
+                }
+                if let Some((hit, _)) = self.shade_press.take() {
+                    match hit {
+                        // 编辑时点圆钮不再执行磁贴本身，只是按了一下。
+                        ShadeHit::Tile(tile) if self.shade_editing => {
+                            let _ = tile;
+                        }
+                        ShadeHit::TileRemove(tile) => {
+                            if self.state.tile_remove(tile) {
+                                self.refresh();
+                                self.dirty = true;
+                                return vec![Effect::KeepTiles(self.state.tiles.clone())];
+                            }
+                        }
+                        ShadeHit::TileAdd(tile) => {
+                            if self.state.tile_add(tile) {
+                                self.refresh();
+                                self.dirty = true;
+                                return vec![Effect::KeepTiles(self.state.tiles.clone())];
+                            }
+                        }
+                        ShadeHit::TilesDone => {
+                            self.shade_editing = false;
+                            self.shade_drag = None;
+                            self.refresh();
+                            self.dirty = true;
+                        }
+                        // 右上角那支笔：翻成编辑态。磁贴不再靠长按进，就这一处
+                        // 入口，看得见也点得着。
+                        ShadeHit::TilesEdit => {
+                            self.shade_editing = true;
+                            self.shade_press = None;
+                            self.refresh();
+                            self.dirty = true;
+                            fx.push(Effect::Haptic);
+                        }
+                        ShadeHit::Tile(tile) => {
+                            // 开关型的三枚就地翻，截图另有自己的做法，其余的
+                            // 都打开它自己那一页。
+                            match tile {
+                                Tile::Wlan => {
+                                    let on = self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On);
+                                    fx.push(Effect::Wlan(!on));
+                                }
+                                Tile::Vibrate => fx.extend(self.act(Action::Toggle(Switch::Vibrate), now)),
+                                Tile::FileTransfer => fx.extend(self.act(Action::Toggle(Switch::FileTransfer), now)),
+                                Tile::Screenshot => {
+                                    // 先把面板收起来，过一会儿再拍，照片里就是页面
+                                    // 本身而不是控制中心。
+                                    self.close_shade();
+                                    self.shot_when = Some(now + 130);
+                                }
+                                other => {
+                                    // 打开它自己那一页。USB 这类 haotian 还没有单独
+                                    // 页面的，按下去就当没这一下，别硬跳。
+                                    if let Some(screen) = other.screen() {
+                                        self.close_shade();
+                                        fx.extend(self.act(Action::Open(screen), now));
+                                    }
+                                }
+                            }
+                        }
+                        ShadeHit::Brightness | ShadeHit::Vibration => {}
+                    }
+                    return fx;
+                }
+                if matches!(self.drag, Drag::Slider(..)) {
+                    self.drag = Drag::Idle;
+                }
+                if matches!(self.drag, Drag::Shade { .. }) {
+                    let dragged = self.shade_last.is_some();
+                    self.drag = Drag::Idle;
+                    // Let go, it carries on a little the way it was going, so a
+                    // flick opens it and a slow drag settles where it got to.
+                    let heading = match dragged {
+                        true => self.shade + self.shade_speed / 1400.0,
+                        false => self.shade,
+                    };
+                    let target = if heading >= SHADE_KEEPS { SHADE_PULL_DP } else { 0.0 };
+                    let already = self.shade_settle.is_some_and(|(_, _, _, _, heading)| heading == target);
+                    if !already {
+                        let from = self.shade * SHADE_PULL_DP - target;
+                        let speed = self.shade_speed.clamp(-2600.0, 2600.0);
+                        self.shade_settle = Some((now, from, speed, SHADE_PERIOD, target));
+                    }
+                    self.shade_last = None;
+                    self.shade_speed = 0.0;
+                }
+                fx
+            }
+        }
+    }
+
+    /// Set one of the sheet's sliders from where a finger is.
+    fn shade_slider(&mut self, which: Slider, track: Rect, x: f32) {
+        let level = ((x - track.x) / track.w).clamp(0.0, 1.0);
+        match which {
+            Slider::Brightness => self.state.brightness = level.max(0.02),
+            _ => self.state.vibration = level,
+        }
+        self.dirty = true;
+    }
+
+    /// Shut the control centre at once, for a toggle that opens a page.
+    fn close_shade(&mut self) {
+        self.shade = 0.0;
+        self.shade_settle = None;
+        self.shade_last = None;
+        self.shade_speed = 0.0;
+        // 面板收起来，编辑也就完了：下一次拉下来还是平常那个样子。
+        self.shade_editing = false;
+        self.shade_drag = None;
+        self.dirty = true;
+    }
+
+    /// 面板的上边缘在屏幕上的 y：拉开到顶时是 0，半开时是负的。磁贴从这往
+    /// 下排，画和接手指都按它算。
+    pub(super) fn shade_top(&self) -> f32 {
+        let t = self.theme();
+        let tall = shade_height(&t, self.state.tiles.len(), self.shade_editing);
+        tall * self.shade - tall
+    }
+
     pub fn touch(&mut self, ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
         // A finger on the dark panel lights nothing by itself, as on the
         // phone's own system, where the power key lights it - except that a
@@ -52,6 +275,26 @@ impl App {
         let scroll = self.top().1;
         let mut fx = Vec::new();
         let pressing = self.pressing();
+        // 控制中心：拉下来之后（或在拉的过程中）所有手指都归它管，页面挡在
+        // 底下；没拉下来时，从顶边往下拉才把它带出来。
+        let pulling = matches!(self.drag, Drag::Shade { .. });
+        if self.shade > 0.0 || pulling {
+            return self.shade_touch(ev, now);
+        }
+        match ev {
+            Touch::Down(_, y) if y <= m.dp(40.0) => self.shade_from = Some(y),
+            Touch::Move(_, y) => {
+                if let Some(start) = self.shade_from
+                    && y - start > m.dp(12.0)
+                {
+                    self.shade_from = None;
+                    self.drag = Drag::Shade { start, from: 0.0 };
+                    return self.shade_touch(Touch::Move(0.0, y), now);
+                }
+            }
+            Touch::Up => self.shade_from = None,
+            _ => {}
+        }
         match ev {
             Touch::Down(x, y) => {
                 self.tracker.clear();
@@ -207,6 +450,8 @@ impl App {
                     self.drag = self.scroll_history(last, y, carry, pitch);
                 }
                 Drag::Waking => self.drag = Drag::Waking,
+                Drag::Shade { start, from } => self.drag = Drag::Shade { start, from },
+                Drag::TileDrag(drag) => self.drag = Drag::TileDrag(drag),
                 Drag::Held => self.drag = Drag::Held,
                 Drag::Idle => {}
             },

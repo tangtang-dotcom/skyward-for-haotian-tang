@@ -172,7 +172,265 @@ impl App {
         if charge > 0.0 {
             self.compose_charging(out, f, info, charge, now);
         }
+        if self.shade > 0.0 {
+            self.paint_shade(out, f, info, clock);
+        }
         out.dim(self.curtain.level(now));
+    }
+
+    /// The control centre, pulled down from the top edge: the time and the
+    /// battery, the tiles a recovery has a use for, and the two sliders.
+    fn paint_shade(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str) {
+        self.shade_hits.clear();
+        if self.shade <= 0.0 {
+            return;
+        }
+        let t = self.theme();
+        let m = t.m;
+        let w = m.w as f32;
+        let l = self.state.lang;
+        let white = Rgba::rgb(255, 255, 255);
+        // 面板底色与墨色跟着主题走：用卡片色压得实一点，只留一点透色。
+        let (pane, ink) = (t.pal.card.with_alpha(244), t.pal.text);
+        let tall = shade_height(&t, self.state.tiles.len(), self.shade_editing);
+        let sheet = tall * self.shade;
+        let top = sheet - tall;
+        // The sheet itself, its foot rounded off.
+        out.fill_round_rect(0.0, 0.0, w, sheet, m.dp(30.0), pane);
+        // A grabber at the foot of the sheet.
+        out.fill_round_rect(w / 2.0 - m.dp(18.0), sheet - m.dp(13.0), m.dp(36.0), m.dp(5.0), m.dp(2.5), ink.with_alpha(80));
+        // The time, set a little further down the sheet: it crowded the top
+        // edge, where the pull starts.
+        let inset = m.dp(15.0);
+        let clock_px = m.dp(44.0);
+        let clock_y = top + m.dp(88.0);
+        let clock_x = m.margin + inset;
+        out.text(&f.heading, clock, clock_x, clock_y, clock_px, ink, None);
+        // The tiles, four across: the sheet draws whatever `state.tiles`
+        // holds. Held long enough, a tile lifts and the sheet turns into an
+        // editor.
+        let editing = self.shade_editing;
+        let grid = TileGrid::of(&t, top);
+        let gap = m.dp(14.0);
+        let (_cell, dia, tiles_top, tile_h) = (grid.cell, grid.dia, grid.top, grid.row_h);
+        let rows = self.state.tiles.len().div_ceil(4);
+        let mut hits = Vec::new();
+        for (i, &tile) in self.state.tiles.iter().enumerate() {
+            // 拖着的那一枚从原位拿开：原位留个虚线圈，让人看得出它要落回去。
+            let lifted = self.shade_drag.is_some_and(|d| d.tile == tile);
+            let (cx, cy) = grid.centre(i);
+            let label = match tile {
+                Tile::Wlan => {
+                    if tile.lit(&self.state) {
+                        l.among("WLAN · 已开", "WLAN · 已開", "WLAN · on")
+                    } else {
+                        l.among("WLAN · 已关", "WLAN · 已關", "WLAN · off")
+                    }
+                }
+                other => other.label(l),
+            };
+            if lifted {
+                out.stroke_circle(cx, cy, dia / 2.0, m.dp(1.6), ink.with_alpha(90));
+                continue;
+            }
+            // 磁贴底色只管关着的那一排：开着的一律还是主色。
+            let base_tint = Rgba::rgb(53, 53, 55);
+            let lit = tile.lit(&self.state);
+            let fill = if lit { t.pal.accent } else { base_tint };
+            out.fill_circle(cx, cy, dia / 2.0, fill);
+            let glyph_ink = white;
+            Self::shade_glyph(out, &t, ShadeHit::Tile(tile), cx, cy, dia * 0.46, glyph_ink);
+            out.text_center(&f.body, label, cx, cy + dia / 2.0 + m.dp(14.0), m.dp(10.0), ink.with_alpha(226));
+            if !editing {
+                hits.push((grid.rect(i), ShadeHit::Tile(tile)));
+                continue;
+            }
+            // 编辑时右上角一枚小叉：点它把这枚拿下来。圆钮本身接住拖拽。
+            let badge = m.dp(19.0);
+            let (bx, by) = (cx + dia / 2.0 - badge * 0.34, cy - dia / 2.0 + badge * 0.34);
+            out.fill_circle(bx, by, badge / 2.0, Rgba::rgb(24, 24, 28));
+            out.stroke_circle(bx, by, badge / 2.0, m.dp(1.3), white.with_alpha(120));
+            let arm = badge * 0.24;
+            out.line(bx - arm, by - arm, bx + arm, by + arm, m.dp(1.7), white.with_alpha(220));
+            out.line(bx + arm, by - arm, bx - arm, by + arm, m.dp(1.7), white.with_alpha(220));
+            let cross = Rect::new(bx - badge / 2.0, by - badge / 2.0, badge, badge);
+            hits.push((cross, ShadeHit::TileRemove(tile)));
+            hits.push((Rect::new(cx - dia / 2.0, cy - dia / 2.0, dia, dia), ShadeHit::Tile(tile)));
+        }
+        // 时间那一行的最右端，一个圆钮：平常画一支笔，点一下进编辑；编辑时
+        // 同一个位置换成勾，点一下收工。圆心对齐最后一列磁贴圆钮的中心。
+        {
+            let d = m.dp(34.0);
+            let (last_cx, _) = grid.centre(3);
+            let (tt, tb) = f.heading.ink(clock_px);
+            let (cx, cy) = (last_cx, clock_y + (tt + tb) / 2.0);
+            out.fill_circle(cx, cy, d / 2.0, t.pal.accent.with_alpha(215));
+            let stroke = m.dp(2.2);
+            if editing {
+                // 一个勾：两笔，短的往下、长的往右上。
+                let s = d * 0.42;
+                out.line(cx - s * 0.52, cy + s * 0.04, cx - s * 0.08, cy + s * 0.46, stroke, white);
+                out.line(cx - s * 0.08, cy + s * 0.46, cx + s * 0.56, cy - s * 0.40, stroke, white);
+            } else {
+                // 一支斜着的笔：笔杆一道、笔尖一小截（不再依赖 Pencil 图标）。
+                let s = d * 0.30;
+                out.line(cx - s * 0.9, cy + s * 0.9, cx + s * 0.7, cy - s * 0.7, stroke, white);
+                out.line(cx - s * 0.9, cy + s * 0.9, cx - s * 0.2, cy + s * 0.9, stroke, white);
+            }
+            // 手指要够得着：画的是 34dp 的圆，接手指的那块放宽到 46dp。
+            let reach = d + m.dp(12.0);
+            let which = if editing { ShadeHit::TilesDone } else { ShadeHit::TilesEdit };
+            hits.push((Rect::new(cx - reach / 2.0, cy - reach / 2.0, reach, reach), which));
+        }
+        // 一枚都没摆时，那一段空着：写一句话，免得看着像没画出来。
+        if self.state.tiles.is_empty() {
+            let said = if editing {
+                l.among("从下面挑几枚摆上来", "從下面挑幾枚擺上來", "Pick a few from below")
+            } else {
+                l.among("长按这里可以摆磁贴", "長按這裡可以擺磁貼", "Hold here to choose tiles")
+            };
+            out.text(&f.body, said, m.margin, tiles_top + m.dp(20.0), m.dp(12.0), ink.with_alpha(150), None);
+        }
+        // The backlight and the motor: two capsules side by side, each filled
+        // from its left end as far as its value goes, with the mark alone at
+        // its middle. A finger anywhere on one slides it.
+        let cap_h = m.dp(46.0);
+        let cap_w = (w - m.margin * 2.0 - gap) / 2.0;
+        let row = tiles_top + rows as f32 * tile_h + m.dp(18.0);
+        for (col, (which, hit)) in [
+            (Slider::Brightness, ShadeHit::Brightness),
+            (Slider::Vibration, ShadeHit::Vibration),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = match which {
+                Slider::Brightness => self.state.brightness,
+                _ => self.state.vibration,
+            }
+            .clamp(0.0, 1.0);
+            let cap = Rect::new(m.margin + col as f32 * (cap_w + gap), row, cap_w, cap_h);
+            out.fill_round_rect(cap.x, cap.y, cap.w, cap.h, cap.h / 2.0, ink.with_alpha(26));
+            let filled = (cap.w * value).max(cap.h);
+            out.fill_round_rect(cap.x, cap.y, filled, cap.h, cap.h / 2.0, t.pal.accent.with_alpha(210));
+            Self::shade_glyph(out, &t, hit, cap.x + m.dp(26.0), cap.y + cap.h / 2.0, m.dp(23.0), white.with_alpha(235));
+            hits.push((cap, hit));
+        }
+        // The phone as it stands: the data partition's lock, the slot the
+        // system runs from, the battery's level and its temperature, one line
+        // read across.
+        let card = Rect::new(m.margin, row + cap_h + m.dp(16.0), w - m.margin * 2.0, m.dp(72.0));
+        out.fill_round_rect(card.x, card.y, card.w, card.h, m.dp(20.0), ink.with_alpha(16));
+        let side = m.dp(42.0);
+        let badge = Rect::new(card.x + m.dp(15.0), card.y + (card.h - side) / 2.0, side, side);
+        out.fill_round_rect(badge.x, badge.y, side, side, m.dp(12.0), t.pal.accent);
+        crate::icons::glyph(out, crate::icons::Icon::Phone, badge.x + side / 2.0, badge.y + side / 2.0, side * 0.52, white);
+        let mut said = crate::fmt::data(l, &self.state.data).to_string();
+        if let Some(slot) = info.slot {
+            said.push_str(&format!("  {} {}", l.among("槽位", "槽位", "Slot"), slot.letter()));
+        }
+        if let Some(b) = info.battery.as_ref() {
+            said.push_str(&format!("  {}%", b.level));
+            if let Some(v) = b.temp {
+                said.push_str(&format!("  {}", crate::fmt::celsius(v)));
+            }
+        }
+        let tx = badge.x + side + m.dp(16.0);
+        out.text(&f.body, l.among("设备状态", "裝置狀態", "Device status"), tx, card.y + m.dp(29.0), m.row_title_px, ink, None);
+        out.text(&f.body, &said, tx, card.y + m.dp(53.0), m.sub_px, ink.with_alpha(150), None);
+        // 编辑时设备状态卡让位：它底下接着列出还没摆的磁贴。
+        if editing {
+            let add_top = card.y + card.h + m.dp(4.0);
+            let left = self.state.tiles_left();
+            if left.is_empty() {
+                let said = l.among("磁贴都摆上了", "磁貼都擺上了", "Every tile is on the sheet");
+                out.text(&f.body, said, m.margin, add_top + m.dp(18.0), m.dp(12.5), ink.with_alpha(150), None);
+            } else {
+                // 候选按「开关与动作」和「页面」分两段，一排七个、小一圈。
+                let small = m.dp(30.0);
+                let label_px = m.dp(8.5);
+                let cols = 7.0;
+                let slot_w = (w - m.margin * 2.0) / cols;
+                let pitch = small + m.dp(20.0);
+                let mut top = add_top;
+                let groups = [
+                    (
+                        l.among("开关与动作", "開關與動作", "Switches and actions"),
+                        left.iter().copied().filter(|tile| tile.screen().is_none()).collect::<Vec<_>>(),
+                    ),
+                    (l.among("页面", "頁面", "Pages"), left.iter().copied().filter(|tile| tile.screen().is_some()).collect::<Vec<_>>()),
+                ];
+                for (title, tiles) in groups {
+                    if tiles.is_empty() {
+                        continue;
+                    }
+                    out.text(&f.body, title, m.margin, top + m.dp(18.0), m.dp(11.5), ink.with_alpha(150), None);
+                    for (k, tile) in tiles.iter().enumerate() {
+                        let (col, line) = (k % 7, k / 7);
+                        let cx = m.margin + slot_w * (col as f32 + 0.5);
+                        let cy = top + m.dp(46.0) + line as f32 * pitch + small / 2.0;
+                        out.stroke_circle(cx, cy, small / 2.0, m.dp(1.3), ink.with_alpha(115));
+                        Self::shade_glyph(out, &t, ShadeHit::Tile(*tile), cx, cy, small * 0.46, ink.with_alpha(200));
+                        let name = tile.label(l);
+                        // 名字太长就按格宽截。
+                        let room = slot_w - m.dp(4.0);
+                        let shown = if out.text_width(&f.body, name, label_px) <= room {
+                            name.to_string()
+                        } else {
+                            let mut cut = name.to_string();
+                            while !cut.is_empty() && out.text_width(&f.body, &cut, label_px) > room {
+                                cut.pop();
+                            }
+                            cut
+                        };
+                        out.text_center(&f.body, &shown, cx, cy + small / 2.0 + m.dp(9.0), label_px, ink.with_alpha(180));
+                        let reach = Rect::new(cx - slot_w / 2.0, cy - small / 2.0 - m.dp(3.0), slot_w, pitch - m.dp(6.0));
+                        hits.push((reach, ShadeHit::TileAdd(*tile)));
+                    }
+                    let lines = tiles.len().div_ceil(7);
+                    top += m.dp(46.0) + lines as f32 * pitch - m.dp(6.0);
+                }
+            }
+        }
+        // 拖着的那一枚跟着手指走，画在所有东西上面。
+        if let Some(drag) = self.shade_drag {
+            let (cx, cy) = (drag.x, drag.y);
+            let lit = drag.tile.lit(&self.state);
+            let fill = if lit { t.pal.accent } else { Rgba::rgb(53, 53, 55) };
+            out.fill_circle(cx, cy, dia * 0.58, Rgba::rgb(0, 0, 0).with_alpha(60));
+            out.fill_circle(cx, cy, dia / 2.0 * 1.08, fill);
+            let glyph_ink = white;
+            Self::shade_glyph(out, &t, ShadeHit::Tile(drag.tile), cx, cy, dia * 0.46 * 1.08, glyph_ink);
+        }
+        self.shade_hits = hits;
+    }
+
+    /// The mark a tile or a slider carries.
+    fn shade_glyph(out: &mut Canvas, t: &Theme, hit: ShadeHit, cx: f32, cy: f32, size: f32, ink: Rgba) {
+        let m = &t.m;
+        let stroke = (size * 0.075).max(m.dp(1.6));
+        match hit {
+            ShadeHit::Tile(tile) => crate::icons::glyph(out, tile.icon(), cx, cy, size, ink),
+            ShadeHit::Brightness => {
+                // A sun: its disc and eight rays.
+                out.fill_circle(cx, cy, size * 0.19, ink);
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0;
+                    let (sin, cos) = a.sin_cos();
+                    let (r0, r1) = (size * 0.30, size * 0.45);
+                    out.line(cx + cos * r0, cy + sin * r0, cx + cos * r1, cy + sin * r1, stroke, ink);
+                }
+            }
+            // 这三样不在圆钮里画：小叉和候选磁贴由 paint_shade 自己画。
+            ShadeHit::TileRemove(_) | ShadeHit::TileAdd(_) | ShadeHit::TilesDone | ShadeHit::TilesEdit => {}
+            ShadeHit::Vibration => {
+                // Three bars, the middle one longer: a motor tapping.
+                for (i, tall) in [0.36f32, 0.68, 0.36].iter().enumerate() {
+                    let x = cx + (i as f32 - 1.0) * size * 0.24;
+                    out.fill_round_rect(x - size * 0.06, cy - size * tall / 2.0, size * 0.12, size * tall, size * 0.06, ink);
+                }
+            }
+        }
     }
 
     /// The charging screen, `level` of the way over the page drawn on `out`.

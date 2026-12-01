@@ -58,6 +58,7 @@ mod skyward;
 mod state;
 mod systems;
 mod terminal;
+mod tiles;
 #[cfg(test)]
 mod testing;
 mod update;
@@ -81,6 +82,7 @@ pub use skyward::*;
 pub use state::*;
 pub use systems::*;
 pub use terminal::*;
+pub use tiles::*;
 pub use update::*;
 pub use wipe::*;
 pub use wlan::*;
@@ -484,6 +486,9 @@ pub enum Effect {
     /// Read the modules for the modules page, telling them with
     /// [`App::set_modules`].
     ReadModules,
+    /// Keep the control centre's tiles as they now lie, for the starts that
+    /// follow.
+    KeepTiles(Vec<Tile>),
     /// Switch the module `id` on or off, telling how it went by reading
     /// the modules again.
     ModuleSwitch(String, bool),
@@ -686,10 +691,100 @@ enum Drag {
     /// Scrolling a terminal's screen back through what the shell wrote, or
     /// the editor's text, `carry` being the part of a row not yet scrolled.
     History { last: f32, carry: f32, pitch: f32 },
+    /// Pulling the control centre down, the finger now `y` down from where
+    /// it came down at `start`, the sheet from `from` of its full pull.
+    Shade { start: f32, from: f32 },
+    /// A tile of the control centre held and dragged: the tile, where it is,
+    /// and the slot it would drop into.
+    TileDrag(TileDrag),
     Pattern,
     /// A finger that landed just after the panel lit; nothing it does
     /// counts until it lifts.
     Waking,
+}
+
+/// The sheet's full height, in pixels, for `tiles` tiles laid four to a row,
+/// and taller again while editing to hold the palette of tiles still to be
+/// placed.
+pub(super) fn shade_height(t: &Theme, tiles: usize, editing: bool) -> f32 {
+    let m = &t.m;
+    let rows = tiles.div_ceil(4);
+    let tile_h = m.dp(48.0) + m.dp(26.0);
+    let base = m.dp(128.0) + rows as f32 * tile_h + m.dp(18.0) + m.dp(46.0) + m.dp(16.0) + m.dp(72.0) + m.dp(38.0);
+    if !editing {
+        return base;
+    }
+    let add_rows = TILES.len().saturating_sub(tiles).div_ceil(6).max(1);
+    base + m.dp(54.0) + add_rows as f32 * (m.dp(32.0) + m.dp(24.0)) + m.dp(22.0)
+}
+
+/// What the finger finds on the control centre sheet: a tile, the mark that
+/// takes one off, the palette's tile still to be placed, the marks that end
+/// or begin editing, and the two sliders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShadeHit {
+    Tile(Tile),
+    TileRemove(Tile),
+    TileAdd(Tile),
+    TilesDone,
+    TilesEdit,
+    Brightness,
+    Vibration,
+}
+
+/// Where the control centre's tiles lie: the size of one, and the corner of
+/// the first, on the sheet whose top is `sheet_top`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TileGrid {
+    left: f32,
+    top: f32,
+    cell: f32,
+    dia: f32,
+    row_h: f32,
+}
+
+impl TileGrid {
+    fn of(t: &Theme, sheet_top: f32) -> TileGrid {
+        let m = &t.m;
+        let dia = m.dp(48.0);
+        let left = m.margin;
+        let cell = (m.w as f32 - m.margin * 2.0) / 4.0;
+        TileGrid { left, top: sheet_top + m.dp(128.0), cell, dia, row_h: dia + m.dp(26.0) }
+    }
+
+    /// The centre of the tile at `i`, counting four to a row.
+    fn centre(&self, i: usize) -> (f32, f32) {
+        let col = (i % 4) as f32;
+        let line = (i / 4) as f32;
+        (self.left + self.cell * (col + 0.5), self.top + line * self.row_h + self.dia / 2.0)
+    }
+
+    /// The box the tile at `i` lies in, for the finger to find.
+    fn rect(&self, i: usize) -> Rect {
+        let (cx, cy) = self.centre(i);
+        Rect::new(cx - self.dia / 2.0, cy - self.dia / 2.0, self.dia, self.dia)
+    }
+
+    /// Which slot the point (`x`, `y`) falls in, of `n` tiles: the one
+    /// dropped there takes its place.
+    fn slot(&self, x: f32, y: f32, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let col = (((x - self.left) / self.cell).floor().max(0.0) as usize).min(3);
+        let line = (((y - self.top) / self.row_h).floor().max(0.0)) as usize;
+        (line * 4 + col).min(n - 1)
+    }
+}
+
+/// A tile held and dragged on the control centre: the tile, where the finger
+/// holds it, and the slot it would drop into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TileDrag {
+    tile: Tile,
+    x: f32,
+    y: f32,
+    at: usize,
 }
 
 /// Where the keys are on a page.
@@ -818,6 +913,12 @@ const MIN_BRIGHTNESS: f32 = 0.02;
 const SLIDER_STEP: f32 = 0.1;
 /// Where both sliders start: one step of the keys from their left end.
 pub const SLIDER_START: f32 = SLIDER_STEP;
+/// How far the sheet is pulled for it to be fully open, in dp.
+const SHADE_PULL_DP: f32 = 110.0;
+/// Seconds the sheet takes to spring all the way shut or open.
+const SHADE_PERIOD: f32 = 1.8;
+/// The share of a flick's speed a finger keeps pushing the sheet with.
+const SHADE_KEEPS: f32 = 0.36;
 /// While the backlight eases, it steps once a frame of a 120 Hz panel.
 const BACKLIGHT_STEP_MS: u64 = 8;
 /// Just after the panel lights, a touch or key only keeps it awake: the
@@ -1267,6 +1368,29 @@ pub struct App {
     backdrop: Option<Canvas>,
     /// How round the screen's corners are, in pixels.
     corners: f32,
+    /// How far the control centre is pulled down, from 0 (shut) to 1.
+    shade: f32,
+    /// Where a finger that came down near the top edge started: it becomes a
+    /// pull only once it moves down, so a tap up there still reaches the page.
+    shade_from: Option<f32>,
+    /// The sheet springing to shut or open: when it started, the distance it
+    /// still covers, the speed it set off with, the period, and where it comes
+    /// to rest (in pixels of pull).
+    shade_settle: Option<(u64, f32, f32, f32, f32)>,
+    /// The last movement of a dragging finger, to read its speed.
+    shade_last: Option<(u64, f32)>,
+    shade_speed: f32,
+    /// What the finger came down on, and where, against the sheet as drawn.
+    shade_press: Option<(ShadeHit, f32)>,
+    /// The controls of the sheet as last drawn, where a finger finds them.
+    shade_hits: Vec<(Rect, ShadeHit)>,
+    /// 控制中心在编辑：磁贴能拖、能拿下来，底下列出还没摆的。
+    pub shade_editing: bool,
+    /// 编辑时还留着的那枚磁贴：松手就落进它该在的格子。
+    shade_drag: Option<TileDrag>,
+    /// When a screenshot asked for while the sheet shuts is taken: the sheet
+    /// has to go first, so it is not in the picture.
+    shot_when: Option<u64>,
     dirty: bool,
     w: u32,
     h: u32,
@@ -1334,6 +1458,16 @@ impl App {
             cols: 0,
             backdrop: None,
             corners: 0.0,
+            shade: 0.0,
+            shade_from: None,
+            shade_settle: None,
+            shade_last: None,
+            shade_speed: 0.0,
+            shade_press: None,
+            shade_hits: Vec::new(),
+            shade_editing: false,
+            shade_drag: None,
+            shot_when: None,
             dirty: true,
             w,
             h,
@@ -1390,7 +1524,9 @@ impl App {
                 || self.morph.is_some()
                 || self.turn.is_some()
                 || self.row_press.is_some_and(|p| p.changing(now) || p.gone(now))
-                || self.glowing());
+                || self.glowing()
+                || self.shade_busy()
+                || self.shot_when.is_some());
         // The content going dark or coming up, and the charging screen's
         // tide, move a frame at a time while the panel is lit.
         let lit = self.panel(now).is_some();
@@ -1411,6 +1547,12 @@ impl App {
         let blink = self.blink_at(now).filter(|_| self.display_on).map(|(_, next)| next);
         let chord = self.chord.map(|(_, at)| at + CHORD_MS);
         [self.toast.as_ref().map(|t| t.1), easing, self.idle_due(), held, repeat, blink, darkens, chord].into_iter().flatten().min()
+    }
+
+    /// Whether the control centre is up, coming up, or being pulled: something
+    /// to keep time for.
+    pub fn shade_busy(&self) -> bool {
+        self.shade > 0.0 || self.shade_settle.is_some() || matches!(self.drag, Drag::Shade { .. })
     }
 
     /// Whether a text field's cursor shows at `now`, and when it next turns;
@@ -1437,6 +1579,33 @@ impl App {
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // The control centre, once a finger has let it go, springs shut or
+        // open on its own, a frame at a time.
+        if let Some((at, from, _speed, period, target)) = self.shade_settle {
+            let t = now.saturating_sub(at) as f32 / 1000.0;
+            let k = (t / period).clamp(0.0, 1.0);
+            let eased = k * k * (3.0 - 2.0 * k);
+            self.shade = ((target + from * (1.0 - eased)) / SHADE_PULL_DP).clamp(0.0, 1.0);
+            if k >= 1.0 {
+                self.shade_settle = None;
+                self.shade = (target / SHADE_PULL_DP).clamp(0.0, 1.0);
+            }
+            self.dirty = true;
+        }
+        // A sheet pulled all the way shut takes its editing with it.
+        if self.shade <= 0.0 && (self.shade_editing || self.shade_drag.is_some()) {
+            self.shade_editing = false;
+            self.shade_drag = None;
+            self.dirty = true;
+        }
+        // A screenshot the sheet was holding back is taken once it has slid
+        // away, so the picture holds the page and not the sheet.
+        if let Some(at) = self.shot_when
+            && now >= at
+        {
+            self.shot_when = None;
+            fx.push(Effect::Screenshot { storage: self.state.place_open(Place::Storage) });
+        }
         // The key waiting for its partner in a screenshot, left alone long
         // enough, does what it does alone.
         if self.chord.is_some_and(|(_, at)| now >= at + CHORD_MS) {
