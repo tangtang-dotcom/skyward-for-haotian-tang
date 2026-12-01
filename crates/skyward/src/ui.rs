@@ -6,6 +6,7 @@ use crate::haptics::Haptics;
 use crate::relabel;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
+use crate::modules;
 use crate::partwork;
 use crate::pty;
 use crate::readings::{Reading, Readings};
@@ -1232,6 +1233,8 @@ struct Pages<'a> {
     merger: Option<merge::Merger>,
     /// The second system's work, on a phone that can hold one.
     systems_worker: Option<systems::Worker>,
+    /// Installing a module through the phone's root manager, under way.
+    modules_worker: Option<modules::Worker>,
     /// A switch the system asked for, under way; then the phone starts the
     /// system switched to.
     switch_asked: bool,
@@ -1471,6 +1474,7 @@ impl<'a> Pages<'a> {
             backuper: None,
             merger: None,
             systems_worker,
+            modules_worker: None,
             switch_asked: false,
             switched: false,
             servers: Arc::new(Mutex::new(Vec::new())),
@@ -1670,6 +1674,7 @@ impl<'a> Pages<'a> {
         self.backup_told(now);
         self.merge_told(now)?;
         self.systems_told(now)?;
+        self.modules_told(now);
         self.wlan_told()?;
         self.keep_settings(now)?;
         self.updates_told(now)?;
@@ -1934,6 +1939,9 @@ impl<'a> Pages<'a> {
         if let Some(s) = &self.systems_worker {
             fds.push(s.fd());
         }
+        if let Some(m) = &self.modules_worker {
+            fds.push(m.fd());
+        }
         fds.push(self.readings.fd());
         wait(&fds, timeout)
     }
@@ -1957,7 +1965,8 @@ impl<'a> Pages<'a> {
             || self.downloader.is_some()
             || self.skyward_checker.is_some()
             || self.skyward_updater.is_some()
-            || systems_busy;
+            || systems_busy
+            || self.modules_worker.is_some();
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
             Some(sh) => !sh.waiting()?,
@@ -2316,6 +2325,29 @@ impl Pages<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A module zip installed through the phone's root manager; the page is
+    /// read again so it shows where the module waits.
+    fn modules_told(&mut self, now: u64) {
+        let told = self.modules_worker.as_ref().map(modules::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                modules::Event::Ended(Ok(manager)) => {
+                    self.app.module_installed(&manager, now);
+                    ended = true;
+                }
+                modules::Event::Ended(Err(why)) => {
+                    self.app.report(&why, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.modules_worker = None;
+            self.app.set_modules(modules::read());
+        }
     }
 
     /// What the WLAN told; its page scans again now and then while it
@@ -2700,6 +2732,29 @@ impl Pages<'_> {
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
+            Effect::ReadModules => self.app.set_modules(modules::read()),
+            Effect::ModuleRemove(id, on) => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                if let Err(e) = modules::remove(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not marked: {e:#}"))?;
+                    self.app.report(&format!("{e:#}"), now);
+                }
+                self.app.set_modules(modules::read());
+            }
+            Effect::ModuleInstall(path) => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                ensure!(self.app.state.data != Data::Closed, "the data partition is not open");
+                skyward_sys::kmsg(&format!("installing {path} as a module"))?;
+                self.modules_worker = Some(modules::Worker::start(path.to_owned())?);
+            }
+            Effect::ModuleSwitch(id, on) => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                if let Err(e) = modules::switch(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not switched: {e:#}"))?;
+                    self.app.report(&format!("{e:#}"), now);
+                }
+                self.app.set_modules(modules::read());
+            }
             // An install still under way may yet write the boot
             // partitions; a switch waits for it.
             Effect::SwitchSystem(to) => {

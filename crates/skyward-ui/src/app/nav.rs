@@ -201,6 +201,9 @@ impl App {
                 }
                 self.state.backup_job = None;
             }
+            // Leaving a module puts a removal asked for, and not confirmed,
+            // down.
+            Screen::ModuleInfo => self.state.module_confirm = None,
             _ => {}
         }
         if self.screen() == Screen::Installing {
@@ -322,6 +325,11 @@ impl App {
                 vec![Effect::CheckSkyward]
             }
             Screen::Wlan if self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On) => vec![Effect::ScanWlan],
+            // The modules page reads the modules afresh each time it opens.
+            Screen::Modules => {
+                self.state.modules = None;
+                vec![Effect::ReadModules]
+            }
             _ => Vec::new(),
         }
     }

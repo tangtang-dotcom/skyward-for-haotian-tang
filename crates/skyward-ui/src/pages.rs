@@ -109,6 +109,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::WlanPassword => wlan_password(cx),
         Screen::WlanNetwork => wlan_network(cx),
         Screen::WlanAdd => wlan_add(cx),
+        Screen::Modules => modules(cx),
+        Screen::ModuleInfo => module_info(cx),
     }
 }
 
@@ -116,6 +118,11 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
 /// page's as `s` says what it is to do.
 pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
     use texts::confirm;
+    // The modules page writes its label in the three tongues the pages speak
+    // inline, rather than through the built texts.
+    if which == Confirm::DeleteModule {
+        return (s.lang.among("滑动以卸载模块", "滑動以卸載模組", "Slide to uninstall"), true);
+    }
     let (label, danger) = match which {
         Confirm::Filesystem => match s.fs_action {
             FsAction::Repair => (confirm::REPAIR, true),
@@ -137,6 +144,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::SwitchSystem => (confirm::SWITCH_AND_REBOOT, false),
         Confirm::RemoveSystem => (confirm::REMOVE, true),
         Confirm::InstallSystem => (confirm::INSTALL, false),
+        Confirm::DeleteModule => unreachable!("the modules page's label is returned above"),
     };
     (s.lang.pick(label), danger)
 }
@@ -283,12 +291,14 @@ pub fn home(cx: &Ctx) -> Frame {
     let system = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
+        Row::new(l.among("模块管理", "模組管理", "Modules")).icon(SLATE, Icon::Layers),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
     ]);
     out.extend(hits(&system.rows, &[
         Action::Open(Screen::Wipe),
         Action::Open(Screen::Advanced),
+        Action::Open(Screen::Modules),
         Action::Open(Screen::Settings),
         Action::Open(Screen::Reboot),
     ]));
@@ -296,6 +306,104 @@ pub fn home(cx: &Ctx) -> Frame {
     // away.
     let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
     Frame { back: false, fold: Some(fold), ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+}
+
+/// The modules Magisk or KernelSU installed, each with a switch.
+pub fn modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut acts: Vec<Action> = Vec::new();
+    match &s.modules {
+        None => rows.push(Row::new(l.among("正在读取…", "正在讀取…", "Reading…")).trail(Trail::None)),
+        Some(Err(why)) => {
+            rows.push(Row::new(l.among("读取失败", "讀取失敗", "Not read")).subtitle(why.as_str()).trail(Trail::None))
+        }
+        Some(Ok(list)) if list.is_empty() => {
+            rows.push(Row::new(l.among("没有安装模块", "沒有安裝模組", "No modules installed")).trail(Trail::None))
+        }
+        Some(Ok(list)) => {
+            for (k, m) in list.iter().enumerate() {
+                let off = l.among("已关闭", "已關閉", "Off");
+                let removing = l.among("下次启动时移除", "下次啟動時移除", "removed next start");
+                let sub = match (m.enabled, m.removing, m.note.is_empty()) {
+                    (false, true, _) => removing,
+                    (false, false, _) => off,
+                    (true, true, _) => removing,
+                    (true, false, true) => m.about.as_str(),
+                    (true, false, false) => m.note.as_str(),
+                };
+                let mut row = Row::new(&m.name)
+                    .icon(if m.enabled { BLUE } else { SLATE }, Icon::Layers)
+                    .trail(Trail::Switch(m.enabled));
+                row.sub = Some(sub);
+                rows.push(row);
+                acts.push(Action::ModuleOpen(k));
+            }
+        }
+    }
+    let listed = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&listed.rows, &acts);
+    let title = l.among("模块管理", "模組管理", "Modules");
+    Frame::new(t, fit(c, t, listed.bottom), out, title, top)
+}
+
+/// One module: what it says of itself, and the two things that can be done
+/// with it — switched off or on, and taken away at the next start.
+pub fn module_info(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let at = s.module_at.unwrap_or(0);
+    let picked = match &s.modules {
+        Some(Ok(list)) => list.get(at),
+        _ => None,
+    };
+    let title = l.among("模块管理", "模組管理", "Modules");
+    let Some(m) = picked else {
+        return Frame::new(t, fit(c, t, top), Vec::new(), title, top);
+    };
+    let state_note = match (m.enabled, m.removing) {
+        (true, true) => l.among("已开启 · 下次启动时移除", "已開啟 · 下次啟動時移除", "On · removed next start"),
+        (true, false) => l.among("已开启", "已開啟", "On"),
+        (false, _) => l.among("已关闭", "已關閉", "Off"),
+    };
+    let mut facts: Vec<Row> = vec![
+        Row::new(l.among("版本", "版本", "Version")).trail(Trail::Text(m.note.as_str())),
+        Row::new(l.among("状态", "狀態", "State")).trail(Trail::Text(state_note)),
+    ];
+    if !m.about.is_empty() {
+        facts.insert(1, Row::new(l.among("说明", "說明", "About")).trail(Trail::Text(m.about.as_str())));
+    }
+    let where_ = format!("/data/adb/modules/{}", m.id);
+    facts.push(Row::new(l.among("位置", "位置", "Where")).trail(Trail::Text(where_.as_str())));
+    let card = widgets::list(&mut c, t, f, top, &facts);
+    let mut y = card.bottom + t.m.card_gap;
+    let switch_label =
+        if m.enabled { l.among("关闭模块", "關閉模組", "Turn it off") } else { l.among("开启模块", "開啟模組", "Turn it on") };
+    let remove_label =
+        if m.removing { l.among("取消卸载", "取消卸載", "Keep it") } else { l.among("卸载模块", "卸載模組", "Uninstall") };
+    let acts = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(switch_label).icon(BLUE, Icon::Layers),
+            Row::new(remove_label).icon(RED, Icon::Wipe).tint(t.pal.danger),
+        ],
+    );
+    let mut out = hits(&acts.rows, &[Action::ModuleToggle(at), Action::ModuleRemove(at)]);
+    y = acts.bottom + t.m.card_gap;
+    // 请求卸载后，页面上出现「滑动以卸载」的确认条（haotian 的内联确认，非叠加卡）。
+    if s.module_confirm.is_some() {
+        let (label, danger) = confirm_label(Confirm::DeleteModule, s);
+        let track = widgets::confirm(&mut c, t, f, y, label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::DeleteModule) });
+        y = track.y + track.h + t.m.card_gap;
+    }
+    Frame::new(t, fit(c, t, y), out, title, top)
 }
 
 /// What the home page says beside its entry to the systems: the one that
@@ -2796,6 +2904,12 @@ pub fn file_info(cx: &Ctx) -> Frame {
         let image = Path::new(&e.name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("img"));
         rows.push(Row::new(l.pick(if image { texts::files::FLASH } else { texts::page::INSTALL })));
         acts.push(Action::InstallEntry);
+    }
+    // A zip can also be installed as a module through the phone's root
+    // manager, which stages it where the installed system loads it.
+    if e.kind == FileKind::File && Path::new(&e.name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        rows.push(Row::new(l.among("作为模块安装", "作為模組安裝", "Install as module")));
+        acts.push(Action::InstallAsModule);
     }
     if e.kind == FileKind::File {
         rows.push(Row::new(l.pick(texts::files::EDIT)));

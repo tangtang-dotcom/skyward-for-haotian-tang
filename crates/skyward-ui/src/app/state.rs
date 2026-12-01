@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// A module Magisk or KernelSU installed: a folder under
+/// `/data/adb/modules` with a `module.prop`, off by a `disable` file and
+/// to go by a `remove` file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleRow {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub about: String,
+    pub enabled: bool,
+    pub removing: bool,
+    pub pending: bool,
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +147,13 @@ pub struct State {
     pub drive: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
+    /// The modules installed, once read; `Err` says why they were not.
+    pub modules: Option<Result<Vec<ModuleRow>, String>>,
+    /// The place in `modules` of the module the detail page shows.
+    pub module_at: Option<usize>,
+    /// The place in `modules` of the module asked to be taken away, whose
+    /// swipe to confirm the detail page shows.
+    pub module_confirm: Option<usize>,
     pub fastboot: Fastboot,
     pub erase: Erase,
     pub asked: Asked,
@@ -272,6 +293,9 @@ impl Default for State {
             usb_drive: None,
             drive: Folder::new(""),
             file: None,
+            modules: None,
+            module_at: None,
+            module_confirm: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
             asked: Asked::default(),
@@ -312,6 +336,11 @@ impl Default for State {
 }
 
 impl State {
+    /// The modules read for the modules page, or why they could not be.
+    pub fn set_modules(&mut self, rows: Result<Vec<ModuleRow>, String>) {
+        self.modules = Some(rows);
+    }
+
     /// The key of the on-screen keyboard a finger holds down.
     pub fn key_held(&self) -> Option<Cap> {
         match self.held {

@@ -587,6 +587,30 @@ impl App {
                     return vec![Effect::StopSkywardUpdate];
                 }
             }
+            Action::ModuleOpen(k) => {
+                self.state.module_at = Some(k);
+                return self.act(Action::Open(Screen::ModuleInfo), now);
+            }
+            Action::ModuleToggle(k) => {
+                if let Some(Ok(list)) = &self.state.modules {
+                    if let Some(m) = list.get(k) {
+                        return vec![Effect::ModuleSwitch(m.id.clone(), !m.enabled)];
+                    }
+                }
+            }
+            Action::ModuleRemove(k) => {
+                if let Some(Ok(list)) = &self.state.modules {
+                    if k < list.len() {
+                        self.state.module_confirm = Some(k);
+                        self.refresh();
+                    }
+                }
+            }
+            Action::InstallAsModule => {
+                if self.state.file.is_some() {
+                    return vec![Effect::ModuleInstall(self.entry_path())];
+                }
+            }
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
@@ -852,6 +876,16 @@ impl App {
                     fx.push(Effect::InstallSystem { size: choice.sizes[choice.size] });
                     self.state.install = Install::Systeming { name: choice.name.clone(), stage: None };
                     self.refresh();
+                }
+            }
+            Confirm::DeleteModule => {
+                if let Some(k) = self.state.module_confirm.take() {
+                    if let Some(Ok(list)) = &self.state.modules {
+                        if let Some(m) = list.get(k) {
+                            fx.push(Effect::ModuleRemove(m.id.clone(), !m.removing));
+                            self.refresh();
+                        }
+                    }
                 }
             }
         }

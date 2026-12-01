@@ -45,6 +45,7 @@ mod input;
 mod install;
 mod keys;
 mod manager;
+mod modules;
 mod mount;
 mod nav;
 mod power;
@@ -69,6 +70,7 @@ pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
 pub use manager::*;
+pub use modules::*;
 pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
@@ -191,6 +193,10 @@ pub enum Screen {
     /// A network added by hand: its name, how it is protected and its
     /// password, typed on the screen's keyboard.
     WlanAdd,
+    /// The modules Magisk or KernelSU installed, to switch off or take away.
+    Modules,
+    /// One module: what it says of itself and what can be done with it.
+    ModuleInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +234,8 @@ pub enum Confirm {
     RemoveSystem,
     /// Install the system the installer holds with the room chosen.
     InstallSystem,
+    /// Take the module the page shows away at the next start.
+    DeleteModule,
 }
 
 /// What a control does when touched.
@@ -389,6 +397,14 @@ pub enum Action {
     UpdateSkyward,
     /// Stop downloading the build.
     StopSkywardUpdate,
+    /// Open the module at this place in the list.
+    ModuleOpen(usize),
+    /// Switch the module at this place on or off.
+    ModuleToggle(usize),
+    /// Ask to take the module at this place away; a swipe then confirms.
+    ModuleRemove(usize),
+    /// Install the file the file page shows as a module.
+    InstallAsModule,
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -461,6 +477,17 @@ pub enum Effect {
     /// Read the systems for the systems page, telling them with
     /// [`App::set_systems`].
     ReadSystems,
+    /// Read the modules for the modules page, telling them with
+    /// [`App::set_modules`].
+    ReadModules,
+    /// Switch the module `id` on or off, telling how it went by reading
+    /// the modules again.
+    ModuleSwitch(String, bool),
+    /// Mark the module `id` to go (`on`) at the next start, or keep it.
+    ModuleRemove(String, bool),
+    /// Install the package at this path as a module, telling how it went
+    /// with [`App::module_installed`] or [`App::report`].
+    ModuleInstall(String),
     /// Write this system's boot set into the boot partitions and restart
     /// into it, telling of a switch that did not go with
     /// [`App::systems_work_failed`].
