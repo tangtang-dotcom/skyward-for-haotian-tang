@@ -36,22 +36,7 @@ impl App {
             self.curtain.set(true, now);
         }
         self.woke_at = Some(now);
-        self.tapped = None;
         self.stir(now);
-    }
-
-    /// A finger came down on the dark panel: the second of two taps that land
-    /// near each other, soon enough, lights it, as the phone's own double tap
-    /// does. One that comes later than the window is a tap of its own and
-    /// starts the count again.
-    pub(super) fn tap(&mut self, now: u64, x: f32, y: f32) {
-        let tap = Tap { x, y };
-        let doubled =
-            self.tapped.filter(|(first, at)| now.saturating_sub(*at) <= Tap::WINDOW_MS && first.doubles(&tap, self.w as f32));
-        match doubled {
-            Some(_) => self.wake(now),
-            None => self.tapped = Some((tap, now)),
-        }
     }
 
     /// A charger or a computer was attached, `cable_in`, or taken away: the
@@ -109,18 +94,20 @@ impl App {
     /// now, then the panel goes off. A finger on the glass lets go of what
     /// it held, and the page stops where it is.
     pub(super) fn sleep(&mut self, now: u64) {
-        self.darkening = self.panel(now);
-        self.curtain.set(false, now);
-        self.display_on = false;
-        self.bright = full_brightness();
-        // 熄屏时把控制中心收回去，免得下次亮起点开就是半开的。
+        // The panel goes dark under a lock, as a phone's does: the page behind
+        // it is there once the knob is slid along.
+        self.lock = Some(Lock { since: now, drag: 0.0, held: false });
+        // A sheet half pulled is let go of: it does not wait over a dark panel
+        // for a finger that is no longer there.
         self.shade = 0.0;
         self.shade_settle = None;
         self.shade_last = None;
         self.shade_speed = 0.0;
         self.shade_press = None;
-        self.shade_editing = false;
-        self.shade_drag = None;
+        self.darkening = self.panel(now);
+        self.curtain.set(false, now);
+        self.display_on = false;
+        self.bright = full_brightness();
         match std::mem::replace(&mut self.drag, Drag::Idle) {
             Drag::Confirm { .. } => {
                 self.state.confirm = 0.0;
@@ -166,9 +153,10 @@ mod tests {
         assert!(app.key(Key::Power, 0).is_empty());
         assert_eq!(app.panel(0), Some(SLIDER_START), "it waits for volume down first");
         assert_eq!(app.deadline(0), Some(CHORD_MS));
-        assert_eq!(app.tick(CHORD_MS), vec![Effect::Ticks], "held on alone, it turns the panel off, ticking the motor");
+        assert!(app.tick(CHORD_MS).is_empty(), "the chord comes to nothing, the power key is held");
+        assert!(app.display_on(), "held, it waits to see if it is a long press");
+        assert_eq!(app.key_up(Key::Power, CHORD_MS + 50), vec![Effect::Ticks], "let go sooner, it turns the panel off then");
         assert!(!app.display_on());
-        assert!(app.key_up(Key::Power, CHORD_MS + 50).is_empty());
         assert!(app.key(Key::Power, CHORD_MS + 60).is_empty());
         assert_eq!(app.panel(CHORD_MS + 60), Some(SLIDER_START));
         assert!(app.key_up(Key::Power, CHORD_MS + 100).is_empty());
@@ -330,6 +318,9 @@ mod tests {
         assert_eq!(app.top().1, 0.0, "nor scrolled the page");
         press(&mut app, Key::Power, 200);
         assert!(app.display_on());
+        // The panel comes up under the lock, as a phone's does: the knob opens
+        // it, and then a tap reaches the page.
+        unlock(&mut app, &f, 300);
         tap_at(&mut app, &f, &i, Action::Open(Screen::Settings), 700);
         assert_eq!(app.screen(), Screen::Settings, "a tap on the lit panel does");
     }
@@ -400,6 +391,7 @@ mod tests {
         press(&mut app, Key::Power, 0);
         app.tick(365);
         app.plugged(1000, true);
+        unlock(&mut app, &f, 1200);
         app.touch(Touch::Down(x, y), &f, 1500);
         app.touch(Touch::Up, &f, 1550);
         assert!(!app.charge_shown(), "the touch sent it away");
@@ -420,6 +412,7 @@ mod tests {
         press(&mut app, Key::Power, 0);
         app.tick(365);
         app.plugged(1000, true);
+        unlock(&mut app, &f, 1200);
         let mut c = Canvas::new(W, H);
         app.compose(&mut c, &f, &i, "12:00", 3000);
         let px = |x: u32, y: u32| {
@@ -517,8 +510,9 @@ mod tests {
         press(&mut app, Key::Power, 0);
         app.install(Event::Finished(Outcome::Installed { slot: Slot::A, wipe: false }), 100);
         assert!(app.display_on(), "the finished install lit the panel");
-        // A finger reaching for the phone lands on 重启到系统; within the
-        // guard it only keeps the panel awake.
+        // A finger reaching for the phone lands on 重启到系统; the panel is under
+        // the lock, so within the guard it only keeps it awake.
+        unlock(&mut app, &f, 150);
         assert!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), 200).is_empty());
         assert_eq!(app.screen(), Screen::Installing, "the stray tap did not reboot");
         // Past the guard the same tap reboots.
@@ -542,39 +536,6 @@ mod tests {
         app.touch(Touch::Move(track.x + track.w, y), &f, 30);
         assert!(app.touch(Touch::Up, &f, 40).is_empty(), "no reboot from a dark panel");
         assert!(!app.display_on());
-    }
-
-    #[test]
-    fn two_taps_on_the_dark_panel_light_it_again() {
-        let (f, _i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.panel_dozes = true;
-        app.state.panel_taps = true;
-        app.state.double_tap = true;
-        app.tick(0);
-        app.sleep(100);
-        assert!(!app.display_on());
-        assert!(app.touch(Touch::Down(300.0, 900.0), &f, 200).is_empty(), "one tap waits for the second");
-        assert!(!app.display_on());
-        assert!(app.touch(Touch::Down(320.0, 910.0), &f, 280).is_empty(), "the second lights it and works nothing");
-        assert!(app.display_on(), "two taps near each other, soon enough, light the panel");
-        // A tap too late, or too far away, starts the count again.
-        app.sleep(400);
-        app.touch(Touch::Down(300.0, 900.0), &f, 500);
-        app.touch(Touch::Down(300.0, 900.0), &f, 500 + Tap::WINDOW_MS + 1);
-        assert!(!app.display_on(), "the window is 300 ms");
-        // Well clear of the 300 ms window, so only the slop can join these two.
-        app.touch(Touch::Down(300.0, 900.0), &f, 1200);
-        app.touch(Touch::Down(300.0 + W as f32 * Tap::SLOP * 2.0, 900.0), &f, 1250);
-        assert!(!app.display_on(), "and two taps further apart than the slop are not a double tap");
-        // Without the settings, nothing lights it.
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.panel_dozes = true;
-        app.tick(0);
-        app.sleep(100);
-        app.touch(Touch::Down(300.0, 900.0), &f, 200);
-        app.touch(Touch::Down(300.0, 900.0), &f, 280);
-        assert!(!app.display_on(), "the gesture is a switch, and ships off");
     }
 
     #[test]

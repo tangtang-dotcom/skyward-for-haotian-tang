@@ -1279,8 +1279,18 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "zune-core",
- "zune-jpeg",
+ "zune-core 0.5.4",
+ "zune-jpeg 0.5.15",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -1948,6 +1958,12 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "qrcodegen"
 version = "1.8.0"
+
+[[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"
@@ -2623,23 +2639,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "skyward-preview"
-version = "0.5.1"
-dependencies = [
- "anyhow",
- "png",
- "serde",
- "skyward-config",
- "skyward-info",
- "skyward-install",
- "skyward-net",
- "skyward-systems",
- "skyward-ui",
- "skyward-vab",
- "toml",
-]
-
-[[package]]
 name = "skyward-programs"
 version = "0.5.1"
 dependencies = [
@@ -2712,6 +2711,7 @@ dependencies = [
  "icu_locale_core",
  "icu_plurals",
  "image",
+ "image-webp",
  "jiff",
  "libc",
  "png",
@@ -2734,7 +2734,8 @@ dependencies = [
  "unicode-script",
  "unicode-width",
  "vt100",
- "zune-jpeg",
+ "zip 8.6.0",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -3628,9 +3629,24 @@ dependencies = [
 
 [[package]]
 name = "zune-core"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
+
+[[package]]
+name = "zune-core"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
+dependencies = [
+ "zune-core 0.4.12",
+]
 
 [[package]]
 name = "zune-jpeg"
@@ -3638,5 +3654,5 @@ version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
- "zune-core",
+ "zune-core 0.5.4",
 ]

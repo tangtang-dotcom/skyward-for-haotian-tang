@@ -6,6 +6,16 @@ pub struct Rgba {
     pub a: u8,
 }
 
+/// Which ink reads on `bg`: dark on a light colour, light on a dark one.
+pub fn ink_on(bg: Rgba) -> Rgba {
+    let light = f32::from(bg.r) * 0.2126 + f32::from(bg.g) * 0.7152 + f32::from(bg.b) * 0.0722;
+    if light > 150.0 {
+        Rgba::rgb(16, 18, 28)
+    } else {
+        Rgba::rgb(250, 250, 255)
+    }
+}
+
 impl Rgba {
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 255 }

@@ -1,55 +1,65 @@
-//! 数据分区与系统分区里装着的应用：读、看、卸、停用。
+//! 数据分区里装着的应用：读、看、卸。
 
-use super::*;
+use crate::app::dataapp::DataApp;
+use crate::app::App;
 
 impl App {
-    /// 用户应用的列表，读到之前 `None`；`Err` 说明为什么没读到。
-    pub fn apps(&self) -> Option<&Result<Vec<DataApp>, String>> {
-        self.state.apps.as_ref()
+    /// 某一页里第一条与查询对得上的条目：应用按名字或包名，模块按名字或目录名。
+    pub fn first_match(&self, scope: crate::app::SearchScope, query: &str) -> Option<usize> {
+        if query.is_empty() {
+            return None;
+        }
+        match scope {
+            crate::app::SearchScope::Apps => match &self.state.apps {
+                Some(Ok(list)) => list
+                    .iter()
+                    .position(|a| a.label.to_lowercase().contains(query) || a.package.to_lowercase().contains(query)),
+                _ => None,
+            },
+            crate::app::SearchScope::Modules => match &self.state.modules {
+                Some(Ok(list)) => list
+                    .iter()
+                    .position(|m| m.name.to_lowercase().contains(query) || m.id.to_lowercase().contains(query)),
+                _ => None,
+            },
+            // 文件那一页的搜索不靠这条：它的行就是当前文件夹里现成的那些。
+            crate::app::SearchScope::Files | crate::app::SearchScope::Features => None,
+        }
     }
 
-    /// 应用列表读到了（或没读到），换上新的一份。
-    pub fn set_apps(&mut self, list: Result<Vec<DataApp>, String>) {
+    /// The apps read for the page, or why they could not be.
+    /// The apps read, and their icons already decoded: done on the reader's
+    /// thread, since decoding a hundred icons would hold the pages still.
+    pub fn set_apps(&mut self, list: Result<Vec<DataApp>, String>, icons: Vec<(u32, u32, Vec<u8>)>) {
+        self.state.app_icons = icons;
         self.state.set_apps(list);
         self.refresh();
     }
 
-    /// 第 `at` 条应用的名字解析出来了：补进列表（图标不画）。
-    pub fn data_app_enriched(&mut self, at: usize, label: String) {
-        if let Some(Ok(list)) = &mut self.state.apps
-            && let Some(a) = list.get_mut(at)
-        {
-            a.label = label;
+    /// 一条的名字与图标补上了：`icon` 是解好的像素，空就是没有图标。
+    pub fn data_app_enriched(&mut self, at: usize, label: String, icon: Option<(u32, u32, Vec<u8>)>) {
+        let Some(Ok(list)) = &mut self.state.apps else { return };
+        let Some(app) = list.get_mut(at) else { return };
+        app.label = label;
+        if let Some(pixels) = icon {
+            if self.state.app_icons.len() <= at {
+                self.state.app_icons.resize(at + 1, (0, 0, Vec::new()));
+            }
+            self.state.app_icons[at] = pixels;
         }
-        self.refresh();
+        // 这里不 refresh：回填是成批来的，每来一条就重画会把主循环占满，
+        // 期间的点击要排队等（2026-11-18）。调用方在一批收完后 refresh 一次。
     }
 
-    /// 系统分区里预装的应用，读到之前 `None`。
-    pub fn sys_apps(&self) -> Option<&Vec<DataApp>> {
-        self.state.sys_apps.as_ref()
-    }
-
+    /// 系统分区的预装应用读回来了。
     pub fn set_sys_apps(&mut self, list: Vec<DataApp>) {
         self.state.sys_apps = Some(list);
         self.refresh();
     }
 
-    /// 系统应用的停用状态，按包名读到的那些（true=已停用）。
-    pub fn set_app_disabled(&mut self, states: std::collections::BTreeMap<String, bool>) {
-        self.state.app_disabled = Some(states);
-        self.refresh();
-    }
-
-    /// 停用/启用已排进 `pm-queue`，页面那一行跟着翻面，系统下次启动执行。
-    pub fn app_state_queued(&mut self, package: &str, disable: bool, now: u64) {
-        self.state.app_state_queued.insert(package.to_string(), disable);
-        let l = self.state.lang;
-        let said = if disable {
-            l.among("下次启动系统时停用", "下次啟動系統時停用", "Disabled when the system next starts")
-        } else {
-            l.among("下次启动系统时启用", "下次啟動系統時啟用", "Enabled when the system next starts")
-        };
-        self.say(&format!("{package}：{said}"), now);
+    /// The apps are being read: the page says so until they come.
+    pub fn set_apps_pending(&mut self) {
+        self.state.apps = None;
         self.refresh();
     }
 }

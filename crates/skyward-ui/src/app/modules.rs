@@ -2,6 +2,7 @@
 
 use crate::app::state::ModuleRow;
 use crate::app::App;
+use crate::texts;
 
 impl App {
     /// What the page shows: the modules read, each with its switch.
@@ -18,7 +19,7 @@ impl App {
     /// A module installed through whichever root manager is on the phone;
     /// the toast says which and that it loads next.
     pub fn module_installed(&mut self, manager: &str, now: u64) {
-        let said = format!("{manager}: {}", self.state.lang.among("已安装，下次启动生效。", "已安裝，下次啟動生效。", "Installed; it loads at the next start."));
+        let said = format!("{manager}: {}", self.state.lang.pick(texts::modules::INSTALL_DONE));
         self.report(&said, now);
     }
 }

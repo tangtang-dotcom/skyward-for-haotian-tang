@@ -21,7 +21,6 @@
 //! 文件是标准的 AVI：`RIFF` / `LIST hdrl`（`avih`、`strh`、`strf`）/ `LIST movi`
 //! （一串 `00dc`）/ `idx1`。相机、相册、VLC、ffmpeg 都放得开。
 
-#![allow(clippy::chunks_exact_to_as_chunks, clippy::useless_vec, clippy::manual_div_ceil, dead_code)]
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -587,17 +586,10 @@ fn mux(mut sink: Sink, rx: Receiver<(u64, Vec<u8>)>, ctl: Receiver<bool>, fps: u
 
 /// 打一条内核日志。`skyward-sys` 不在这个 crate 的依赖里（UI 要在主机上也能
 /// 编），所以录屏自己写 `/dev/kmsg`，写不了就算了。
-#[cfg(target_os = "android")]
 fn skyward_kmsg(line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut f = std::fs::OpenOptions::new().write(true).open("/dev/kmsg")?;
     writeln!(f, "<6>skyward: {line}")
-}
-
-/// 主机上没有 `/dev/kmsg`：这条日志就免了，让测试照常跑。
-#[cfg(not(target_os = "android"))]
-fn skyward_kmsg(_line: &str) -> std::io::Result<()> {
-    Ok(())
 }
 
 /// AVI 文件：先占住长度字段，写完回来补。

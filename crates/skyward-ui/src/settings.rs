@@ -5,8 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::aod::{AodStyle, STYLES};
-use crate::app::{AutoRoot, ChargeMode, Place, State, SystemZone, SCREEN_OFF, THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST, TIME_ZONES};
+use crate::app::{AutoRoot, Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -17,9 +16,6 @@ pub const WAIT_MS: u64 = 2000;
 
 /// The parts a backup takes, by name, in the order of the backup page.
 const PARTS: [&str; 5] = ["boot", "system", "data", "media", "modem"];
-/// The faces the dark panel can wear, by name, in the order the setting goes
-/// round them.
-const AOD_STYLES: [&str; STYLES.len()] = ["digits", "offset", "dial"];
 /// Where a backup goes, by name.
 const STORAGE: &str = "storage";
 const USB_DRIVE: &str = "usb_drive";
@@ -41,6 +37,38 @@ pub struct Settings {
     /// names none, as fastboot's does.
     pub spoken: Option<String>,
     pub dark: bool,
+    /// 主题号；老设置文件没有这个键，就按 `dark` 推（0 或 1）。
+    #[serde(default)]
+    pub theme: Option<u8>,
+    /// 自定义强调色 `[r, g, b]`；没有就用主题自带的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<[u8; 3]>,
+    /// 自定义背景色 `[r, g, b]`；没有就用主题自带的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[u8; 3]>,
+    /// 磁贴底色 `[r, g, b]`；没有就用主题自带的（2026-11-28）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_tint: Option<[u8; 3]>,
+    /// 壁纸压暗与模糊的程度，0..1。
+    #[serde(default)]
+    pub wallpaper_dim: f32,
+    /// 壁纸缩放，1.0 起（2026-11-28）。
+    #[serde(default)]
+    pub wallpaper_zoom: f32,
+    #[serde(default)]
+    pub wallpaper_pan_x: f32,
+    #[serde(default)]
+    pub wallpaper_pan_y: f32,
+    /// 前景有多实，0..1；老设置文件里没有这一栏，按默认的 0.8 算
+    /// （2026-11-28）。
+    #[serde(default = "foreground_default")]
+    pub foreground: f32,
+    /// 壁纸文件夹；空着就用默认那个（2026-11-28）。
+    #[serde(default)]
+    pub wallpaper_dir: String,
+    /// 选的是文件夹里的哪一张（2026-11-28）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_file: Option<String>,
     /// The brightness slider's place, from 0 at its left end to 1.
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, in seconds; 0
@@ -59,37 +87,91 @@ pub struct Settings {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
-    /// The screen lock is kept once it opens the data partition, and tried
-    /// by itself at the next start.
-    pub remember_password: bool,
-    /// A dark panel keeps the clock and the phone's readings on the glass in
-    /// the panel's own doze, rather than being put out.
-    pub always_on: bool,
-    /// The face the dark panel wears while it dozes, by name: digits, offset
-    /// or dial.
-    pub aod_style: String,
-    /// Two taps on the dark panel light it again.
-    pub double_tap: bool,
-    /// How fast the phone is let to charge, by name: plain, fast or fastest.
+    /// How fast the phone is let to charge, by the name of its step.
     pub charge_mode: String,
-    /// The charge is stepped down when the battery passes the temperature
-    /// limit.
+    /// Step the charge down when the battery gets warmer than the limit.
     pub thermal_guard: bool,
-    /// The battery temperature, in whole degrees Celsius, past which the
-    /// charge is stepped down.
+    /// The battery temperature limit, in whole degrees Celsius.
     pub thermal_limit: u8,
-    /// 安装后自动修补新槽选哪个 Root，按名字：none / kernelsu / magisk。
-    pub auto_root: String,
-    /// The WLAN comes up by itself as the recovery starts.
+    /// 安装后自动用哪个 Root 修补新槽：`none` / `kernelsu` / `magisk`。
     #[serde(default)]
-    pub wlan_auto: bool,
-    /// A network joined by hand is kept, to be joined by itself at the next
-    /// start. Kept unless turned off, as earlier versions always kept one.
-    #[serde(default = "yes")]
-    pub wlan_keep: bool,
+    pub auto_root: String,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
+    /// 手动指定的 IPv4；有它就不走 DHCP。2026-11-27。
+    #[serde(default)]
+    pub wlan_static: Option<StaticV4>,
+    /// 自己建的首页分组；空着就是不分栏，全部落在「其他」。2026-11-27。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_sections: Vec<HomeSection>,
+    /// 「其他」在首页折起来了，以及它的名字。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub home_rest_collapsed: bool,
+    /// 记住分组的展开状态。默认关：每次起来全折起，老文件里没有这一项也按关算
+    /// （同步自 Ff428，2026-11-28）。
+    #[serde(default)]
+    pub home_open: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home_rest_name: String,
+    /// 「其他」摆在分组之间的哪个位置；没有就是末尾。2026-11-27。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_rest_at: Option<usize>,
+    /// 首页顶上那个大字；空着就是 Skyward。2026-11-27。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home_title: String,
+    /// 首页条目的自定义名字，按 `Entry::id()` 写；没有的用页面自带的名字。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entry_names: std::collections::BTreeMap<String, String>,
+    /// 单独放在首页最上面的条目。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_top: Vec<String>,
+    /// 「其他」那一栏的顺序，按 `Entry::id()` 写。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_rest: Vec<String>,
+    /// 旧版的平铺顺序：只读，读到就搬进 `home_rest`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_order: Vec<String>,
+    /// 旧版高级页的顺序与隐藏名单：只读，读到就丢掉（页面已去掉，2026-11-27）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advanced_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advanced_hidden: Vec<String>,
+}
+
+fn foreground_default() -> f32 {
+    0.8
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// 设置文件里的一栏：名字与条目 id。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeSection {
+    pub name: String,
+    pub entries: Vec<String>,
+    /// 分组图标，按 `Icon::id()` 写；空的按 Layels 处理。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// 图标颜色 `[r, g, b]`；没有就用主题自带的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<[u8; 3]>,
+    /// 在首页折起来了。
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+/// 手动指定的 IPv4：地址、掩码、网关，和 DNS（逗号或空格分隔，可空，空则用网关）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StaticV4 {
+    pub address: String,
+    pub mask: String,
+    pub gateway: String,
+    pub dns: String,
 }
 
 /// The install page's options.
@@ -157,7 +239,20 @@ impl Settings {
         Settings {
             language: state.language_chosen.then(|| state.lang.tag().to_string()),
             spoken: Some(state.lang.tag().to_string()),
-            dark: state.dark,
+            // `dark` 是主题的影子：写文件时按主题号归一化，避免手工构造的
+            // 状态里两份不一致，来回一圈就变了（2026-11-28）。
+            dark: state.theme == 1 || state.theme == 3,
+            theme: Some(state.theme),
+            accent: state.accent.map(|(r, g, b)| [r, g, b]),
+            background: state.background.map(|(r, g, b)| [r, g, b]),
+            tile_tint: state.tile_tint.map(|(r, g, b)| [r, g, b]),
+            wallpaper_dim: state.wallpaper_dim,
+            wallpaper_zoom: state.wallpaper_zoom,
+            wallpaper_pan_x: state.wallpaper_pan_x,
+            wallpaper_pan_y: state.wallpaper_pan_y,
+            foreground: state.foreground,
+            wallpaper_dir: state.wallpaper_dir.clone(),
+            wallpaper_file: state.wallpaper_file.clone(),
             brightness: state.brightness,
             screen_off: SCREEN_OFF[state.screen_off].map_or(0, |ms| ms / 1000),
             follow_system_time_zone: state.follow_system_zone,
@@ -166,21 +261,10 @@ impl Settings {
             vibrate: state.vibrate,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
-            remember_password: state.remember_password,
-            always_on: state.always_on,
-            aod_style: AOD_STYLES[match state.aod_style {
-                AodStyle::Digits => 0,
-                AodStyle::Offset => 1,
-                AodStyle::Dial => 2,
-            }]
-            .to_string(),
-            double_tap: state.double_tap,
             charge_mode: state.charge_mode.name().to_string(),
             thermal_guard: state.thermal_guard,
-            thermal_limit: state.thermal_limit,
             auto_root: state.auto_root.name().to_string(),
-            wlan_auto: state.wlan_auto,
-            wlan_keep: state.wlan_keep,
+            thermal_limit: state.thermal_limit,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
@@ -193,6 +277,33 @@ impl Settings {
                 verify: state.verify,
             },
             logs: Logs { kinds: names(&state.logs, &LOGS), to: LOG_PLACES[state.logs_to].to_string() },
+            wlan_static: state.static_on.then(|| state.static_ip.clone()),
+            home_sections: state
+                .home_sections
+                .iter()
+                .map(|section| HomeSection {
+                    name: section.name.clone(),
+                    entries: section.entries.iter().map(|entry| entry.id().to_string()).collect(),
+                    icon: section.icon.id().to_string(),
+icon_color: section.icon_color.map(|(r, g, b)| [r, g, b]),
+                    collapsed: section.collapsed,
+                })
+                .collect(),
+            home_title: state.home_title.clone(),
+            entry_names: state.entry_names.clone(),
+            home_rest_at: state.home_rest_at.filter(|at| *at < state.home_sections.len()),
+            home_rest_collapsed: state.home_rest_collapsed,
+            home_open: state.home_keep_open,
+            home_rest_name: state.home_rest_name.clone(),
+            home_top: state.home_top.iter().map(|entry| entry.id().to_string()).collect(),
+            home_rest: if state.home_sections.is_empty() && state.home_top.is_empty() && crate::app::rest_is_default(&state.home_rest) {
+                Vec::new()
+            } else {
+                state.home_rest.iter().map(|entry| entry.id().to_string()).collect()
+            },
+            home_order: Vec::new(),
+            advanced_order: Vec::new(),
+            advanced_hidden: Vec::new(),
         }
     }
 
@@ -224,7 +335,32 @@ impl Settings {
             state.lang = lang;
             state.language_chosen = true;
         }
-        state.dark = self.dark;
+        state.theme = self.theme.unwrap_or(if self.dark { 1 } else { 0 }).min(3);
+        state.accent = self.accent.map(|[r, g, b]| (r, g, b));
+        state.background = self.background.map(|[r, g, b]| (r, g, b));
+        state.tile_tint = self.tile_tint.map(|[r, g, b]| (r, g, b));
+        if (0.0..=1.0).contains(&self.wallpaper_dim) {
+            state.wallpaper_dim = self.wallpaper_dim;
+        }
+        if (1.0..=4.0).contains(&self.wallpaper_zoom) {
+            state.wallpaper_zoom = self.wallpaper_zoom;
+        }
+        if (0.0..=1.0).contains(&self.wallpaper_pan_x) {
+            state.wallpaper_pan_x = self.wallpaper_pan_x;
+        }
+        if (0.0..=1.0).contains(&self.wallpaper_pan_y) {
+            state.wallpaper_pan_y = self.wallpaper_pan_y;
+        }
+        if (0.0..=1.0).contains(&self.foreground) {
+            state.foreground = self.foreground;
+        }
+        // 老设置文件里没有这一栏：空着就保留默认的文件夹，别把主人
+        // 手上的路径清掉（2026-11-28）。
+        if !self.wallpaper_dir.trim().is_empty() {
+            state.wallpaper_dir = self.wallpaper_dir.trim().to_string();
+        }
+        state.wallpaper_file = self.wallpaper_file.clone();
+        state.dark = state.theme == 1 || state.theme == 3;
         if (0.0..=1.0).contains(&self.brightness) {
             state.brightness = self.brightness;
         }
@@ -232,6 +368,17 @@ impl Settings {
             state.screen_off = at;
         }
         state.follow_system_zone = self.follow_system_time_zone;
+        if let Some(mode) = crate::app::ChargeMode::named(&self.charge_mode) {
+            state.charge_mode = mode;
+        }
+        state.thermal_guard = self.thermal_guard;
+        if let Some(root) = AutoRoot::named(&self.auto_root) {
+            state.auto_root = root;
+        }
+        state.thermal_limit = self.thermal_limit.clamp(
+            crate::app::THERMAL_LIMIT_LEAST,
+            crate::app::THERMAL_LIMIT_MOST,
+        );
         if let Some(at) = TIME_ZONES.iter().position(|zone| zone.tz == self.time_zone) {
             state.time_zone = at;
         }
@@ -243,22 +390,6 @@ impl Settings {
             state.vibration = self.vibration;
         }
         state.file_transfer = self.file_transfer;
-        state.remember_password = self.remember_password;
-        state.always_on = self.always_on;
-        if let Some(at) = AOD_STYLES.iter().position(|name| *name == self.aod_style) {
-            state.aod_style = STYLES[at];
-        }
-        state.double_tap = self.double_tap;
-        if let Some(mode) = ChargeMode::named(&self.charge_mode) {
-            state.charge_mode = mode;
-        }
-        state.thermal_guard = self.thermal_guard;
-        state.thermal_limit = self.thermal_limit.clamp(THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST);
-        state.wlan_auto = self.wlan_auto;
-        state.wlan_keep = self.wlan_keep;
-        if let Some(root) = AutoRoot::named(&self.auto_root) {
-            state.auto_root = root;
-        }
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
         state.backup = picked(&self.backup.parts, &PARTS);
@@ -273,13 +404,52 @@ impl Settings {
         if let Some(at) = LOG_PLACES.iter().position(|place| *place == self.logs.to) {
             state.logs_to = at;
         }
+        // 手动 IP：文件里有它就按它来，没有就回 DHCP。2026-11-27。
+        state.static_on = self.wlan_static.is_some();
+        if let Some(st) = &self.wlan_static {
+            state.static_ip = st.clone();
+        }
+        // 首页分栏：文件里有就用它，没有就全落在「其他」；旧版的平铺顺序
+        // 搬进「其他」（2026-11-27）。
+        let mut sections: Vec<crate::app::Section> = self
+            .home_sections
+            .iter()
+            .map(|section| crate::app::Section {
+                name: section.name.clone(),
+                entries: section.entries.iter().filter_map(|id| crate::app::Entry::from_id(id)).collect(),
+                icon: crate::icons::Icon::from_id(&section.icon).unwrap_or(crate::icons::Icon::Layers),
+                icon_color: section.icon_color.map(|[r, g, b]| (r, g, b)),
+                collapsed: section.collapsed,
+            })
+            .collect();
+        let flat = if self.home_rest.is_empty() { &self.home_order } else { &self.home_rest };
+        let mut top: Vec<crate::app::Entry> = self.home_top.iter().filter_map(|id| crate::app::Entry::from_id(id)).collect();
+        let mut rest: Vec<crate::app::Entry> = flat.iter().filter_map(|id| crate::app::Entry::from_id(id)).collect();
+        if sections.is_empty() && top.is_empty() && rest.is_empty() {
+            rest = crate::app::DEFAULT_ORDER.to_vec();
+        }
+        // 0.0.155/0.156 把 file_transfer 自动追加到了「其他」末尾，它埋得太深
+        // 找不着；认这个签名（紧跟在 home_order 后面）就把它挪到 WLAN 后面。
+        if let Some(at) = rest.iter().position(|e| *e == crate::app::Entry::FileTransfer)
+            && at > 0
+            && rest[at - 1] == crate::app::Entry::HomeOrder
+            && let Some(wlan) = rest.iter().position(|e| *e == crate::app::Entry::Wlan)
+        {
+            let entry = rest.remove(at);
+            let wlan = rest.iter().position(|e| *e == crate::app::Entry::Wlan).unwrap_or(wlan);
+            rest.insert(wlan + 1, entry);
+        }
+        crate::app::normalize(&mut sections, &mut top, &mut rest);
+        state.home_sections = sections;
+        state.home_top = top;
+        state.home_rest = rest;
+        state.home_rest_collapsed = self.home_rest_collapsed;
+        state.home_keep_open = self.home_open;
+        state.home_rest_name = self.home_rest_name.clone();
+        state.home_title = self.home_title.clone();
+        state.entry_names = self.entry_names.clone();
+        state.home_rest_at = self.home_rest_at.filter(|at| *at <= state.home_sections.len());
     }
-}
-
-/// The value the WLAN "keep networks" switch has unless the file says
-/// otherwise: on, as earlier versions always kept a network joined by hand.
-fn yes() -> bool {
-    true
 }
 
 /// The names of those of `all` that are `ticked`.
@@ -440,7 +610,12 @@ mod tests {
         let mut state = State::default();
         kept.apply(&mut state);
         assert!(state.dark && state.compress);
-        assert_eq!(Settings::of(&state), Settings { dark: true, backup: Backup { compress: true, ..Backup::default() }, ..Settings::default() });
+        // 首页「其他」默认就有内容（含高级页搬过来的那些），这里只比文件里
+        // 真正写下的那几项（2026-11-27）。
+        let back = Settings::of(&state);
+        assert_eq!((back.dark, back.backup.compress), (true, true));
+        assert!(back.home_sections.is_empty() && back.home_top.is_empty(), "分栏没动就不写");
+        assert!(back.home_rest.is_empty(), "「其他」还是默认就不写");
         assert!(!state.language_chosen);
         assert!(Settings::read("dark = true").is_err(), "not JSON");
     }

@@ -252,9 +252,9 @@ mod tests {
         app.set_kernel_su(Ok(status()));
         app.state.data = Data::Open;
         let fx = app.confirmed(Confirm::KernelSu, 0);
-        assert_eq!(fx, vec![Effect::InstallKernelSu { kmi: "android17-6.18".into(), module: None }]);
+        assert_eq!(fx, vec![Effect::Haptic, Effect::InstallKernelSu { kmi: "android17-6.18".into(), module: None }]);
         assert!(app.state.kernel_su_job.is_some());
-        assert_eq!(app.confirmed(Confirm::KernelSu, 0), vec![], "the write is not started twice");
+        assert_eq!(app.confirmed(Confirm::KernelSu, 0), vec![Effect::Haptic], "the write is not started twice");
     }
 
     #[test]
@@ -265,7 +265,7 @@ mod tests {
         app.state.kernel_su_ko = Some("/sdcard/Download/kernelsu.ko".into());
         assert_eq!(
             app.confirmed(Confirm::KernelSu, 0),
-            vec![Effect::InstallKernelSu {
+            vec![Effect::Haptic, Effect::InstallKernelSu {
                 kmi: "android17-6.18".into(),
                 module: Some("/sdcard/Download/kernelsu.ko".into()),
             }]

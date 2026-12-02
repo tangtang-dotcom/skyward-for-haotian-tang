@@ -2,10 +2,15 @@
 //!
 //! 从「青菜豆腐」分支的 `skyward/src/vbmeta.rs` 搬来：那边是「留一份、按份
 //! 写回、回滚索引低了就拒绝」这一套，写回用的是它自己的 `avbctl::write_back`。
-//! 这一层只做三件事：把 `dump` 下来的那份写到存储上、把存着的那几份读出来、
-//! 把选中的那份交给 `restore`。
+//! 我们这边的 `avbctl` 已经有 `dump`／`restore`，`restore` 自己就按回滚索引
+//! 拒绝，所以这一层只做三件事：把 `dump` 下来的那份写到存储上、把存着的那几
+//! 份读出来、把选中的那份交给 `restore`。
 
+use crate::tr;
 use super::*;
+
+/// 副本放的地方的名字，从那个地方的顶层算起：跟 `avbctl::KEPT` 是同一处。
+pub const VBmeta_FOLDER: &str = "Skyward/vbmeta";
 
 impl App {
     /// 留着的副本读回来了：列在页上。
@@ -18,16 +23,35 @@ impl App {
         self.refresh();
     }
 
-    /// 留好了（或没有），说一声。
-    pub fn vbmeta_kept(&mut self, said: String, now: u64) {
-        self.say(&said, now);
+    /// 留好了，说一声，并把清单重读一遍。
+    pub fn vbmeta_kept(&mut self, done: Result<String, String>, now: u64) {
+        match done {
+            Ok(name) => {
+                let l = self.state.lang;
+                let said = tr!(l, "已备份当前 vbmeta：{name}", "已備份目前 vbmeta：{name}", "This slot's vbmeta is kept: {name}");
+                self.say(&said, now);
+            }
+            Err(why) => self.say(&why, now),
+        }
     }
 
     /// 写回完了（或没有），说一声。
-    pub fn vbmeta_restored(&mut self, said: String, now: u64) {
+    pub fn vbmeta_restored(&mut self, done: Result<u64, String>, now: u64) {
         self.state.confirm = 0.0;
         self.state.vbmeta_asking = false;
-        self.say(&said, now);
+        match done {
+            Ok(index) => {
+                let l = self.state.lang;
+                let said = tr!(
+                    l,
+                    "已写回并校验（回滚索引 {index}），重启后生效。",
+                    "已寫回並驗證（回滾索引 {index}），重新啟動後生效。",
+                    "Written back and verified (rollback index {index}); effective after the next start."
+                );
+                self.say(&said, now);
+            }
+            Err(why) => self.say(&why, now),
+        }
     }
 
     /// 页上选中的那份副本，按它的位置。

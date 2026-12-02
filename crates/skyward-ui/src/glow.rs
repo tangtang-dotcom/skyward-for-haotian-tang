@@ -60,6 +60,42 @@ pub const LIGHT: Glow = Glow {
     ink: Ink { tone: (74.0 / 255.0, 0.8), dodge: false, linear_light: (79.0 / 255.0, 1.0), floor: 59.0, rise: 0.18 },
 };
 
+/// The glass theme's field: the light theme's discs, colder and paler.
+pub const GLASS: Glow = Glow {
+    discs: DISCS,
+    wander: 0.25,
+    noise: 1.5,
+    drain: 0.16,
+    lift: 0.14,
+    period: 6.0,
+    rush: 1.3,
+    pace: 1.02,
+    colors: [
+        [[0.62, 0.78, 1.0, 0.8], [0.8, 0.86, 1.0, 0.8], [0.86, 0.74, 0.98, 0.8], [0.6, 0.68, 0.98, 0.8]],
+        [[0.56, 0.84, 1.0, 0.8], [0.72, 0.78, 1.0, 0.8], [0.9, 0.8, 0.96, 0.8], [0.58, 0.72, 0.96, 0.8]],
+        [[0.7, 0.76, 1.0, 0.8], [0.6, 0.86, 1.0, 0.8], [0.84, 0.82, 1.0, 0.8], [0.56, 0.7, 0.94, 0.8]],
+    ],
+    ink: Ink { tone: (74.0 / 255.0, 0.8), dodge: false, linear_light: (79.0 / 255.0, 1.0), floor: 59.0, rise: 0.18 },
+};
+
+/// The dusk theme's field: the dark theme's discs, colder and deeper.
+pub const DUSK: Glow = Glow {
+    discs: DISCS,
+    wander: 0.32,
+    noise: 1.5,
+    drain: 0.18,
+    lift: 0.02,
+    period: 7.0,
+    rush: 1.1,
+    pace: 1.0,
+    colors: [
+        [[0.12, 0.18, 0.62, 0.5], [0.22, 0.3, 0.72, 0.5], [0.08, 0.28, 0.7, 0.5], [0.18, 0.14, 0.56, 0.5]],
+        [[0.1, 0.24, 0.7, 0.5], [0.16, 0.2, 0.6, 0.5], [0.24, 0.18, 0.66, 0.5], [0.08, 0.3, 0.68, 0.5]],
+        [[0.2, 0.16, 0.58, 0.5], [0.1, 0.26, 0.72, 0.5], [0.18, 0.22, 0.64, 0.5], [0.12, 0.3, 0.66, 0.5]],
+    ],
+    ink: Ink { tone: (161.0 / 255.0, 0.9), dodge: true, linear_light: (230.0 / 255.0, 0.3), floor: 59.0, rise: 0.18 },
+};
+
 pub const DARK: Glow = Glow {
     discs: DISCS,
     wander: 0.4,

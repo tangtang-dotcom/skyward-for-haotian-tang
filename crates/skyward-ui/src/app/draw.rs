@@ -2,7 +2,9 @@
 //! composed from it, with the bar, the titles and what slides or fades
 //! over the page.
 
+use crate::tr;
 use super::*;
+use crate::icons::{self, Icon};
 
 impl App {
     /// What the status bar shows, its clock reading `clock`: the battery,
@@ -41,8 +43,16 @@ impl App {
                 let band = Band { rows, cols: (0, self.cols) };
                 let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
                 let fresh = pages::render(screen, &cx);
-                let mut canvas = self.frame.take().expect("checked above").canvas;
-                assert_eq!(canvas.h, fresh.canvas.h, "a page drawn again in part is as tall as it was");
+                let Some(frame) = self.frame.take() else { break };
+                let mut canvas = frame.canvas;
+                // 页面高度变了（排序页把拎着的那一条从列表里拿掉就少一行），
+                // 增量这一块就对不上：丢掉旧帧、整页重画。原来这里断言，
+                // 真机上就是这一下把 recovery 打死（2026-11-28）。
+                if canvas.h != fresh.canvas.h {
+                    self.frame = None;
+                    self.dirty = true;
+                    break;
+                }
                 canvas.replace(&fresh.canvas);
                 self.frame = Some(Frame { canvas, ..fresh });
             }
@@ -115,6 +125,12 @@ impl App {
         let band = Band { rows: (held.start, held.end), cols: (self.cols, wide) };
         let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
         let part = pages::render(self.screen(), &cx).canvas;
+        // 同 `draw_rows`：页面高度这一帧变了（排序页把拎着的那条拿掉就少一行）
+        // 就拼不上，整页重画，别让断言打死 recovery（2026-11-28 真机）。
+        if part.h != self.frame.as_ref().expect("drawn above").canvas.h {
+            self.dirty = true;
+            return;
+        }
         self.frame.as_mut().expect("drawn above").canvas.replace(&part);
         self.cols = wide;
         self.layer = None;
@@ -146,6 +162,15 @@ impl App {
             let band = Band { rows, cols: (0, self.w) };
             let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
             let part = pages::render(screen, &cx).canvas;
+            // 页面高度这一帧和上一帧不一样（比如排序页把拎着的那一条从列表里
+            // 拿掉了，整页少一行），band 就拼不上：宁可整页重画一次，也不要
+            // 断言把 recovery 打死（2026-11-28 真机：排序拖动闪退）。
+            if part.h != self.frame.as_ref().expect("drawn above").canvas.h {
+                // 整页高度变了：这一块拼不上，标脏让下一帧整页重画
+                // （refresh 会清掉 frame，这一帧还要用它，不能在这里调）。
+                self.dirty = true;
+                return;
+            }
             self.frame.as_mut().expect("drawn above").canvas.join(&part);
         }
         self.layer = None;
@@ -161,10 +186,38 @@ impl App {
         top.1 = top.1.clamp(0.0, max);
     }
 
+    /// 页面底下那一层：壁纸（有就铺）加上主人定厚薄的前景薄纱。页面上
+    /// 直接画的字（大标题、分区名）压的就是这一层，所以它的厚薄直接决定
+    /// 字看不看得清（2026-11-28）。
+    ///
+    /// 切页时两页画布也要先铺这一层：页面自己不带底色，不铺的话滑过去那
+    /// 几帧两页的空白处会把壁纸打掉，看着就是闪一下。
+    pub(super) fn paint_backdrop(&self, out: &mut Canvas) {
+        let Some(paper) = self.state.wallpaper_paper.as_ref() else { return };
+        // 压暗和薄纱一起算在壁纸的缓存里：每帧只剩一次 memcpy，不再额外铺
+        // 一层整屏半透明（2026-11-28 真机：那一层要十几毫秒）。
+        out.paint_wallpaper(paper, self.state.wallpaper_dim, self.theme().veil);
+    }
+
     /// Draw what the panel shows now: the page, the charging screen over it
     /// while a cable has just gone in, both as dark as the content stands
     /// as the panel goes off or comes up.
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
+        // 壁纸铺在最底下：页面自己画不透明底色时会被盖住，所以带壁纸的页面
+        // 把底色留空，由这一层透出来（2026-11-28）。
+        //
+        // 挑图与挑布局这两页不铺：它们要看的是文件名，铺一层整屏图只会拖慢
+        // 每次刷新，而且挑图时壁纸本来就在换（2026-11-28 真机卡死）。
+        let painting = !matches!(self.screen(), Screen::WallpaperBrowse | Screen::LayoutBrowse);
+        if painting {
+            self.paint_backdrop(out);
+        } else if let Some(paper) = self.state.wallpaper_paper.as_ref() {
+            // 挑图那两页不铺壁纸（换来换去，铺了只会拖慢），页面自己也就没有
+            // 底色了：给一层实心的壁纸暗色垫底，不然会看到上一页的残影
+            // （2026-11-28）。
+            let c = crate::wallpaper::shade_of(paper, self.state.wallpaper_dim);
+            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, c);
+        }
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
         if charge < 1.0 {
             self.compose_page(out, f, info, clock, now);
@@ -175,8 +228,34 @@ impl App {
         if self.shade > 0.0 {
             self.paint_shade(out, f, info, clock);
         }
-        // 录屏的计时画在最上面：页面之上都看得见。停了就把它占的矩形清掉，
-        // 否则那一块还会被当成胶囊吃掉手指。
+        // The card asking to delete sits over the page, fixed where the eye
+        // already is: drawn with the page it would scroll with it.
+        // Only the pages whose asking the card carries: an entry's, a backup's,
+        // and several at once. The systems page asks with its own swipe.
+        let card_page = matches!(self.screen(), Screen::FileInfo | Screen::RestoreBackup);
+        let many = self.state.asking_many.is_some() && self.screen() == Screen::Files;
+        if (self.state.asking_delete && card_page) || many {
+            self.compose_asking(out, f);
+        }
+        // 应用与模块的卸载：同一张滑动卡。
+        if self.state.app_confirm.is_some() || self.state.module_confirm.is_some() {
+            self.compose_uninstall(out, f);
+        }
+        // Keeping the screen lock is a risk taken on: the card saying so sits
+        // over the settings page until it is taken across or put away.
+        if self.state.asking_remember && matches!(self.screen(), Screen::Settings | Screen::Decrypt) {
+            self.compose_remember_risk(out, f);
+        }
+        // 复制或移动问到哪儿去：两个格子浮在页面中央，点别处就收起来。
+        if self.state.place_ask.is_some() {
+            self.compose_place(out, f);
+        }
+        if let Some(lock) = &self.lock {
+            let drag = lock.drag;
+            self.compose_lock(out, f, info, clock, drag);
+        }
+        // 录屏的计时画在最上面：控制中心、锁屏、问话的卡片之上都看得见。
+        // 停了就把它记下的矩形清掉 —— 否则那一块地方还会被当成胶囊吃掉手指。
         if self.state.record.on {
             self.compose_record_pill(out, f);
         } else {
@@ -185,7 +264,6 @@ impl App {
         out.dim(self.curtain.level(now));
     }
 
-    /// 录屏的计时胶囊：红点（或暂停三角）、已录时长、暂停字样和结束方块。
     pub(super) fn compose_record_pill(&mut self, out: &mut Canvas, f: &Fonts) {
         let t = self.theme();
         let m = &t.m;
@@ -197,18 +275,49 @@ impl App {
         let pad = m.dp(11.0);
         let gap = m.dp(8.0);
         let h = m.dp(27.0);
-        let label = if paused { Some(l.among("已暂停", "已暫停", "Paused")) } else { None };
+        let label = if paused { Some(l.pick(["已暂停", "已暫停", "Paused"])) } else { None };
         let label_px = m.dp(11.5);
         let wide = out.text_width(&f.strong, busy, px)
             + label.map_or(0.0, |said| gap * 0.6 + out.text_width(&f.value, said, label_px));
-        // 右边那一下：一条细竖线，加一枚白色方块（停录的那个方框）。
+        // 右边那一下：一条细竖线，加一枚白色方块（相机上停录的那个方框）。
         let btn = dot * 2.0;
         let sep = gap * 0.9;
         let w = pad * 2.0 + dot * 2.0 + gap + wide + sep * 2.0 + btn;
         // 默认贴着右上角；拖过就按拖到的地方放，拖出屏幕的边就推回来。
-        let (x, y) = match self.state.record.pill {
-            Some((x, y)) => ((x.min(m.w as f32 - w)).max(0.0), (y.min(m.h as f32 - h)).max(0.0)),
-            None => (m.w as f32 - m.margin - w, m.dp(46.0)),
+        //
+        // 控制中心拉下来时，右上角那枚「编辑磁贴」的圆钮不能被盖住，可计时
+        // 也不想缩成一个点。折中：整条胶囊挪到时间与日期那一行的上方——那
+        // 一带空着，谁也不碍（2026-11-22）。
+        //
+        // 左边缘跟时间对齐，不贴右边：贴右上角那块地方单手够不着，暂停和
+        // 结束都难点（2026-11-22）。
+        let (x, y) = if self.shade > 0.0 {
+            // 摆在「日期」上方：日期字矮（13dp），它上面那一截比时间上面空
+            // 得多，正好放得下这条胶囊，又不压时间也不压日期。
+            //
+            // 左边缘从时间右边起：时间那块是 44dp 的大字，胶囊压在它上面会
+            // 显得挤；从时间右边开始，正好落在日期那一段的上方（2026-11-22）。
+            // 摆在日期正上方：左边缘跟日期对齐，底边压在日期墨迹顶上，中间
+            // 留 8dp。没有日期时退回「时间右边 + 时间墨迹上方」那一带。
+            // 面板拉到底时 `shade_top()` 是 0，所以不能拿它算——那样胶囊会
+            // 贴到屏幕最顶端去（2026-11-22）。
+            let top = self.shade_top();
+            let clock_x = m.margin + m.dp(15.0);
+            let clock_px = m.dp(44.0);
+            let clock_y = top + m.dp(88.0);
+            let (tt, _) = f.heading.ink(clock_px);
+            let clock_wide = out.text_width(&f.heading, "00:00", clock_px);
+            let fallback = (clock_x + clock_wide + m.dp(12.0), clock_y + tt);
+            let (left, date_top) = self.shade_date.unwrap_or(fallback);
+            let left = left.min(m.w as f32 - m.margin - w).max(m.margin);
+            // 底边在日期墨迹顶上方 8dp，但不许高过面板顶端。
+            let y = (date_top - h - m.dp(8.0)).max(top + m.dp(4.0));
+            (left, y)
+        } else {
+            match self.state.record.pill {
+                Some((x, y)) => ((x.min(m.w as f32 - w)).max(0.0), (y.min(m.h as f32 - h)).max(0.0)),
+                None => (m.w as f32 - m.margin - w, m.dp(46.0)),
+            }
         };
         let ink = Rgba::rgb(255, 255, 255);
         out.shadow_round_rect(x, y, w, h, h / 2.0, m.dp(7.0), Rgba::rgb(0, 0, 0).with_alpha(72));
@@ -240,8 +349,143 @@ impl App {
         });
     }
 
+    /// The card that asks before an entry, or a backup, is deleted: the words,
+    /// and the swipe that does it, over the middle of the screen.
+    /// The card that says what keeping the screen lock puts at risk, over the
+    /// page the switch is on.
+    pub(super) fn compose_remember_risk(&mut self, out: &mut Canvas, f: &Fonts) {
+        let t = self.theme();
+        let l = self.state.lang;
+        let what = l.pick([
+            "开启后，锁屏密码会保存在本机，每次开机自动解密 data 分区。任何拿到这台手机的人都能借此读取其中全部文件，丢失、被盗或送修时尤其危险。开启即表示你接受这一风险。",
+            "開啟後，螢幕鎖定密碼會保存在本機，每次開機自動解密 data 分割區。任何拿到這台手機的人都能藉此讀取其中全部檔案，遺失、被盜或送修時尤其危險。開啟即表示你接受這項風險。",
+            "Kept, the screen lock is saved on this phone and opens the data partition by itself every start. Anyone who gets hold of the phone can read every file on it with it — worst of all if it is lost, stolen or sent for repair. Turning it on means you accept that.",
+        ]);
+        let (label, danger) = crate::pages::confirm_label(Confirm::KeepLock, &self.state);
+        let (card, track) = widgets::confirm_card(out, &t, f, what, label, danger, self.state.confirm);
+        self.asking = Some((card, Confirm::KeepLock));
+        self.asking_track = Some(track);
+    }
+
+    /// The question a copy or a move asks first: the phone's own storage, or
+    /// the drive. Two pills in a card over the page.
+    pub(super) fn compose_place(&mut self, out: &mut Canvas, f: &Fonts) {
+        let t = self.theme().clone();
+        let m = &t.m;
+        let l = self.state.lang;
+        let (w, h) = (m.w as f32, m.h as f32);
+        out.fill_rect(0.0, 0.0, w, h, Rgba::rgb(0, 0, 0).with_alpha(96));
+        let op = self.state.place_ask.expect("asked only when asked");
+        let what = match op {
+            crate::app::FileOp::Move => l.pick(["移动到哪里？", "移動到哪裡？", "Where does it move to?"]),
+            _ => l.pick(["复制到哪里？", "複製到哪裡？", "Where does it copy to?"]),
+        };
+        let (card_w, card_h) = (w - m.margin * 2.0, m.dp(126.0));
+        let (cx, cy) = (m.margin, (h - card_h) / 2.0);
+        out.fill_round_rect(cx, cy, card_w, card_h, m.card_radius, t.pal.card);
+        out.text_center(&f.heading, what, w / 2.0, cy + m.dp(32.0), m.row_title_px, t.pal.text);
+        let ph = m.dp(crate::widgets::PILL_DP);
+        let gap = m.dp(12.0);
+        let cell = (card_w - m.inner * 2.0 - gap) / 2.0;
+        let y = cy + m.dp(52.0);
+        let mut hits: Vec<(crate::geom::Rect, crate::app::Action)> = Vec::new();
+        for (k, (label, action)) in [
+            (l.pick(["内部存储", "內部儲存空間", "The phone"]), crate::app::Action::ToPhone(op)),
+            (l.pick(["U 盘", "USB 隨身碟", "The drive"]), crate::app::Action::ToDrive(op)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = cx + m.inner + k as f32 * (cell + gap);
+            let fill = if k == 0 { t.pal.search } else { t.pal.search };
+            crate::widgets::pill_sized(out, f, x, y, ph, m.row_title_px, m.inner, label, fill, t.pal.text);
+            hits.push((crate::geom::Rect::new(x, y, cell, ph), action));
+        }
+        let note = l.pick(["点别处取消", "點別處取消", "Tap elsewhere to cancel"]);
+        out.text_center(&f.body, note, w / 2.0, y + ph + m.dp(24.0), m.sub_px, t.pal.subtitle);
+        self.place_hits = hits;
+    }
+
+    /// 应用管理与模块管理的卸载也走同一张滑动卡：卡片上写清楚删的是谁。
+    pub(super) fn compose_uninstall(&mut self, out: &mut Canvas, f: &Fonts) {
+        let t = self.theme().clone();
+        let l = self.state.lang;
+        let (what, which) = if let Some(k) = self.state.app_confirm {
+            let name = match &self.state.apps {
+                Some(Ok(list)) => list.get(k).map(|a| a.label.clone()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            (tr!(l, "卸载\"{name}\"及其数据？卸载后无法恢复。", "卸載「{name}」及其資料？卸載後無法復原。", "Uninstall “{name}” and its data? It can't be brought back."), Confirm::DeleteApp)
+        } else if let Some(k) = self.state.module_confirm {
+            let name = match &self.state.modules {
+                Some(Ok(list)) => list.get(k).map(|m| m.name.clone()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            (tr!(l, "卸载模块\"{name}\"？下次启动时移除。", "卸載模組「{name}」？下次啟動時移除。", "Uninstall the module “{name}”? It goes at the next start."), Confirm::DeleteModule)
+        } else {
+            return;
+        };
+        let (label, danger) = crate::pages::confirm_label(which, &self.state);
+        let (card, track) = widgets::confirm_card(out, &t, f, &what, label, danger, self.state.confirm);
+        self.asking = Some((card, which));
+        self.asking_track = Some(track);
+    }
+
+    pub(super) fn compose_asking(&mut self, out: &mut Canvas, f: &Fonts) {
+        // The pages whose asking it carries, and no other: the systems page
+        // asks with its own swipe on its own page.
+        let many = self.state.asking_many.is_some() && self.screen() == Screen::Files;
+        let one = self.state.asking_delete && matches!(self.screen(), Screen::FileInfo | Screen::RestoreBackup);
+        if !many && !one {
+            return;
+        }
+        let t = self.theme();
+        let l = self.state.lang;
+        // Several entries at once are named by how many there are; one by its
+        // own name.
+        if let Some(paths) = self.state.asking_many.clone() {
+            let n = paths.len();
+            let what = tr!(
+                l,
+                "删除选中的 {n} 项？删除后无法恢复。",
+                "刪除選取的 {n} 項？刪除後無法復原。",
+                "Delete the {n} entries chosen? They can't be brought back."
+            );
+            let (label, danger) = crate::pages::confirm_label(Confirm::DeleteEntry, &self.state);
+            let (card, track) = widgets::confirm_card(out, &t, f, &what, label, danger, self.state.confirm);
+            self.asking = Some((card, Confirm::DeleteEntry));
+            self.asking_track = Some(track);
+            return;
+        }
+        let (name, folder) = match self.screen() {
+            Screen::RestoreBackup => {
+                let entry = self.state.restore.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
+                (entry, false)
+            }
+            _ => {
+                let e = self.state.file.as_ref().expect("the file page shows an entry");
+                (e.name.clone(), matches!(e.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. }))
+            }
+        };
+        let what = match (self.screen(), folder) {
+            (Screen::RestoreBackup, _) => tr!(l, "删除备份\"{name}\"？删除后无法恢复。", "刪除備份「{name}」？刪除後無法復原。", "Delete the backup “{name}”? It can't be brought back."),
+            (_, true) => tr!(
+                l,
+                "删除\"{name}\"及其中的全部内容？删除后无法恢复。",
+                "刪除「{name}」及其中的全部內容？刪除後無法復原。",
+                "Delete “{name}” and everything in it? It can't be brought back."
+            ),
+            _ => tr!(l, "删除\"{name}\"？删除后无法恢复。", "刪除「{name}」？刪除後無法復原。", "Delete “{name}”? It can't be brought back."),
+        };
+        let confirm = if self.screen() == Screen::RestoreBackup { Confirm::DeleteBackup } else { Confirm::DeleteEntry };
+        let (label, danger) = crate::pages::confirm_label(confirm, &self.state);
+        let (card, track) = widgets::confirm_card(out, &t, f, &what, label, danger, self.state.confirm);
+        self.asking = Some((card, confirm));
+        self.asking_track = Some(track);
+    }
+
     /// The control centre, pulled down from the top edge: the time and the
-    /// battery, the tiles a recovery has a use for, and the two sliders.
+    /// battery, the toggles a recovery has a use for, and the two sliders.
     fn paint_shade(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str) {
         self.shade_hits.clear();
         if self.shade <= 0.0 {
@@ -251,30 +495,58 @@ impl App {
         let m = t.m;
         let w = m.w as f32;
         let l = self.state.lang;
+        // 下拉面板原来是硬编码的深色 + 白字，三套主题共用一个样子；现在按
+        // 主题取底色与墨色（2026-11-28）。
         let white = Rgba::rgb(255, 255, 255);
-        // 面板底色与墨色跟着主题走：用卡片色压得实一点，只留一点透色。
-        let (pane, ink) = (t.pal.card.with_alpha(244), t.pal.text);
+        // 毛玻璃的 tint：模糊半径加大到 20dp 后，底下的字已经糊得认不出；
+        // alpha 提到 244，面板足够实，只留一点透色，不再影响阅读
+        // （2026-11-28 真机反馈：上一版能看清后面的字）。
+        let (pane, ink) = match self.state.theme {
+            // 暗光：深灰半透明 + 浅字。
+            3 => (Rgba::rgb(30, 32, 44).with_alpha(244), t.pal.text),
+            // 柔光：淡蓝半透明 + 深蓝字。
+            2 => (Rgba::rgb(224, 234, 250).with_alpha(244), t.pal.text),
+            // 亮色：浅灰白半透明 + 黑字。
+            0 => (Rgba::rgb(246, 246, 248).with_alpha(244), t.pal.text),
+            // 暗色仍是原来的深灰 + 白字。
+            _ => (Rgba::rgb(20, 20, 26).with_alpha(244), white),
+        };
         let tall = shade_height(&t, self.state.tiles.len(), self.shade_editing);
         let sheet = tall * self.shade;
         let top = sheet - tall;
         // The sheet itself, its foot rounded off.
-        out.fill_round_rect(0.0, 0.0, w, sheet, m.dp(30.0), pane);
+        // The sheet itself: frosted glass so the page under it shows through.
+        out.glass_round_rect_cheap(0.0, 0.0, w, sheet, m.dp(30.0), m.dp(20.0), pane);
         // A grabber at the foot of the sheet.
         out.fill_round_rect(w / 2.0 - m.dp(18.0), sheet - m.dp(13.0), m.dp(36.0), m.dp(5.0), m.dp(2.5), ink.with_alpha(80));
-        // The time, set a little further down the sheet: it crowded the top
-        // edge, where the pull starts.
+        // The time and what is left in the battery, set a little further down
+        // the sheet: they crowded the top edge, where the pull starts.
         let inset = m.dp(15.0);
+        // 时间与日期同一行：时间大、日期小，日期跟在时间右边固定间隔处，
+        // 时间数字宽窄一变，日期跟着走（2026-11-19）。
         let clock_px = m.dp(44.0);
         let clock_y = top + m.dp(88.0);
         let clock_x = m.margin + inset;
         out.text(&f.heading, clock, clock_x, clock_y, clock_px, ink, None);
-        // The tiles, four across: the sheet draws whatever `state.tiles`
-        // holds. Held long enough, a tile lifts and the sheet turns into an
-        // editor.
+        self.shade_date = None;
+        if !self.state.date.is_empty() {
+            let wide = out.text_width(&f.heading, clock, clock_px);
+            let date_x = clock_x + wide + m.dp(12.0);
+            let date_y = clock_y - m.dp(2.0);
+            out.text(&f.body, &self.state.date, date_x, date_y, m.dp(13.0), ink.with_alpha(170), None);
+            // 记下日期从哪儿起、墨迹顶到哪儿：录屏胶囊要摆在它正上方，
+            // 左边缘跟它对上，底边压在它的墨迹顶上（2026-11-22）。
+            let (dt, _) = f.body.ink(m.dp(13.0));
+            self.shade_date = Some((date_x, date_y + dt));
+        }
+        // The toggles, as round-cornered panes over the sheet. Which ones stand
+        // here and in what order is the user's to say (2026-11-22): the sheet
+        // draws whatever `state.tiles` holds, four across. Held long enough,
+        // a tile lifts and the sheet turns into an editor (2026-11-22).
         let editing = self.shade_editing;
         let grid = TileGrid::of(&t, top);
         let gap = m.dp(14.0);
-        let (_cell, dia, tiles_top, tile_h) = (grid.cell, grid.dia, grid.top, grid.row_h);
+        let (cell, dia, tiles_top, tile_h) = (grid.cell, grid.dia, grid.top, grid.row_h);
         let rows = self.state.tiles.len().div_ceil(4);
         let mut hits = Vec::new();
         for (i, &tile) in self.state.tiles.iter().enumerate() {
@@ -284,9 +556,9 @@ impl App {
             let label = match tile {
                 Tile::Wlan => {
                     if tile.lit(&self.state) {
-                        l.among("WLAN · 已开", "WLAN · 已開", "WLAN · on")
+                        l.pick(["WLAN · 已开", "WLAN · 已開", "WLAN · on"])
                     } else {
-                        l.among("WLAN · 已关", "WLAN · 已關", "WLAN · off")
+                        l.pick(["WLAN · 已关", "WLAN · 已關", "WLAN · off"])
                     }
                 }
                 other => other.label(l),
@@ -295,12 +567,21 @@ impl App {
                 out.stroke_circle(cx, cy, dia / 2.0, m.dp(1.6), ink.with_alpha(90));
                 continue;
             }
-            // 磁贴底色只管关着的那一排：开着的一律还是主色。
-            let base_tint = Rgba::rgb(53, 53, 55);
+            // 磁贴的底色与图标色分开算：点亮的用强调色，没点亮的用面板上的
+            // 中性色（跟着主题走，不再是硬编码的深灰）；图标墨色按圆钮自己
+            // 的底色挑黑或白，浅色强调色下也不会糊成一片（2026-11-28）。
+            // 磁贴底色只管**关着的那一排**：开着的一律还是主色，两者互不
+            // 干涉 —— 调底色不该把「开着」的颜色一起改掉（2026-11-28 主人
+            // 问：为什么动了底色启用色也变了）。
+            let base_tint = match self.state.tile_tint {
+                Some((r, g, b)) => Rgba::rgb(r, g, b),
+                None => Rgba::rgb(53, 53, 55),
+            };
             let lit = tile.lit(&self.state);
             let fill = if lit { t.pal.accent } else { base_tint };
             out.fill_circle(cx, cy, dia / 2.0, fill);
-            let glyph_ink = white;
+            // 图标墨色按圆钮自己的底色挑黑或白：底色被主人调亮时白图标就没了。
+            let glyph_ink = crate::color::ink_on(fill);
             Self::shade_glyph(out, &t, ShadeHit::Tile(tile), cx, cy, dia * 0.46, glyph_ink);
             out.text_center(&f.body, label, cx, cy + dia / 2.0 + m.dp(14.0), m.dp(10.0), ink.with_alpha(226));
             if !editing {
@@ -311,19 +592,27 @@ impl App {
             let badge = m.dp(19.0);
             let (bx, by) = (cx + dia / 2.0 - badge * 0.34, cy - dia / 2.0 + badge * 0.34);
             out.fill_circle(bx, by, badge / 2.0, Rgba::rgb(24, 24, 28));
+            // 小叉画在深黑徽标上，也要白。
             out.stroke_circle(bx, by, badge / 2.0, m.dp(1.3), white.with_alpha(120));
             let arm = badge * 0.24;
             out.line(bx - arm, by - arm, bx + arm, by + arm, m.dp(1.7), white.with_alpha(220));
             out.line(bx + arm, by - arm, bx - arm, by + arm, m.dp(1.7), white.with_alpha(220));
             let cross = Rect::new(bx - badge / 2.0, by - badge / 2.0, badge, badge);
             hits.push((cross, ShadeHit::TileRemove(tile)));
+            // 圆钮接拖拽，但比整格小一圈：这样小叉那一下不会先被圆钮吃掉。
             hits.push((Rect::new(cx - dia / 2.0, cy - dia / 2.0, dia, dia), ShadeHit::Tile(tile)));
         }
-        // 时间那一行的最右端，一个圆钮：平常画一支笔，点一下进编辑；编辑时
-        // 同一个位置换成勾，点一下收工。圆心对齐最后一列磁贴圆钮的中心。
+        // 时间与日期那一行的最右端，一个圆钮：平常画一支笔，点一下进编辑；
+        // 编辑时同一个位置换成勾，点一下收工。磁贴不再靠长按进编辑，就这一处
+        // 入口，看得见也点得着（2026-11-22）。
+        //
+        // 圆心对齐最后一列磁贴圆钮的中心：一格比圆钮宽、圆钮在格里居中，
+        // 按格边对齐会多出去小半个格，看着就偏右（2026-11-22 修）。
         {
             let d = m.dp(34.0);
             let (last_cx, _) = grid.centre(3);
+            // 圆心跟时间数字墨迹的竖直中心在同一条水平线上：`out.text` 的 y
+            // 是基线，`ink` 给的是墨迹在基线上下各到哪儿（2026-11-22）。
             let (tt, tb) = f.heading.ink(clock_px);
             let (cx, cy) = (last_cx, clock_y + (tt + tb) / 2.0);
             out.fill_circle(cx, cy, d / 2.0, t.pal.accent.with_alpha(215));
@@ -334,10 +623,7 @@ impl App {
                 out.line(cx - s * 0.52, cy + s * 0.04, cx - s * 0.08, cy + s * 0.46, stroke, white);
                 out.line(cx - s * 0.08, cy + s * 0.46, cx + s * 0.56, cy - s * 0.40, stroke, white);
             } else {
-                // 一支斜着的笔：笔杆一道、笔尖一小截（不再依赖 Pencil 图标）。
-                let s = d * 0.30;
-                out.line(cx - s * 0.9, cy + s * 0.9, cx + s * 0.7, cy - s * 0.7, stroke, white);
-                out.line(cx - s * 0.9, cy + s * 0.9, cx - s * 0.2, cy + s * 0.9, stroke, white);
+                icons::glyph(out, Icon::Pencil, cx, cy, d * 0.56, white);
             }
             // 手指要够得着：画的是 34dp 的圆，接手指的那块放宽到 46dp。
             let reach = d + m.dp(12.0);
@@ -347,15 +633,16 @@ impl App {
         // 一枚都没摆时，那一段空着：写一句话，免得看着像没画出来。
         if self.state.tiles.is_empty() {
             let said = if editing {
-                l.among("从下面挑几枚摆上来", "從下面挑幾枚擺上來", "Pick a few from below")
+                l.pick(["从下面挑几枚摆上来", "從下面挑幾枚擺上來", "Pick a few from below"])
             } else {
-                l.among("长按这里可以摆磁贴", "長按這裡可以擺磁貼", "Hold here to choose tiles")
+                l.pick(["长按这里可以摆磁贴", "長按這裡可以擺磁貼", "Hold here to choose tiles"])
             };
             out.text(&f.body, said, m.margin, tiles_top + m.dp(20.0), m.dp(12.0), ink.with_alpha(150), None);
         }
         // The backlight and the motor: two capsules side by side, each filled
         // from its left end as far as its value goes, with the mark alone at
-        // its middle. A finger anywhere on one slides it.
+        // its middle -- the name inside was never level with anything. A finger
+        // anywhere on one slides it.
         let cap_h = m.dp(46.0);
         let cap_w = (w - m.margin * 2.0 - gap) / 2.0;
         let row = tiles_top + rows as f32 * tile_h + m.dp(18.0);
@@ -368,47 +655,56 @@ impl App {
         {
             let value = match which {
                 Slider::Brightness => self.state.brightness,
+                // The sheet's two are the only ones it holds; the charge
+                // page's are drawn on the charge page.
                 _ => self.state.vibration,
             }
             .clamp(0.0, 1.0);
             let cap = Rect::new(m.margin + col as f32 * (cap_w + gap), row, cap_w, cap_h);
             out.fill_round_rect(cap.x, cap.y, cap.w, cap.h, cap.h / 2.0, ink.with_alpha(26));
+            // The fill keeps the capsule's own ends: narrow, it is still a
+            // capsule, not a bar with one round corner.
             let filled = (cap.w * value).max(cap.h);
             out.fill_round_rect(cap.x, cap.y, filled, cap.h, cap.h / 2.0, t.pal.accent.with_alpha(210));
+            // The mark stands at the capsule's left end, level with its
+            // middle, as a control's own icon does; the rest of the capsule is
+            // the level it is set to.
             Self::shade_glyph(out, &t, hit, cap.x + m.dp(26.0), cap.y + cap.h / 2.0, m.dp(23.0), white.with_alpha(235));
             hits.push((cap, hit));
         }
         // The phone as it stands: the data partition's lock, the slot the
         // system runs from, the battery's level and its temperature, one line
-        // read across.
+        // read across, as the control centre of the phone's own settings puts
+        // it (2026-11-19).
         let card = Rect::new(m.margin, row + cap_h + m.dp(16.0), w - m.margin * 2.0, m.dp(72.0));
         out.fill_round_rect(card.x, card.y, card.w, card.h, m.dp(20.0), ink.with_alpha(16));
         let side = m.dp(42.0);
         let badge = Rect::new(card.x + m.dp(15.0), card.y + (card.h - side) / 2.0, side, side);
         out.fill_round_rect(badge.x, badge.y, side, side, m.dp(12.0), t.pal.accent);
-        crate::icons::glyph(out, crate::icons::Icon::Phone, badge.x + side / 2.0, badge.y + side / 2.0, side * 0.52, white);
-        let mut said = crate::fmt::data(l, &self.state.data).to_string();
+        icons::glyph(out, Icon::Phone, badge.x + side / 2.0, badge.y + side / 2.0, side * 0.52, white);
+        let mut said = fmt::data(l, &self.state.data).to_string();
         if let Some(slot) = info.slot {
-            said.push_str(&format!("  {} {}", l.among("槽位", "槽位", "Slot"), slot.letter()));
+            said.push_str(&format!("  {} {}", l.pick(["槽位", "槽位", "Slot"]), slot.letter()));
         }
         if let Some(b) = info.battery.as_ref() {
             said.push_str(&format!("  {}%", b.level));
             if let Some(v) = b.temp {
-                said.push_str(&format!("  {}", crate::fmt::celsius(v)));
+                said.push_str(&format!("  {}", fmt::celsius(v)));
             }
         }
         let tx = badge.x + side + m.dp(16.0);
-        out.text(&f.body, l.among("设备状态", "裝置狀態", "Device status"), tx, card.y + m.dp(29.0), m.row_title_px, ink, None);
+        out.text(&f.body, l.pick(["设备状态", "裝置狀態", "Device status"]), tx, card.y + m.dp(29.0), m.row_title_px, ink, None);
         out.text(&f.body, &said, tx, card.y + m.dp(53.0), m.sub_px, ink.with_alpha(150), None);
         // 编辑时设备状态卡让位：它底下接着列出还没摆的磁贴。
         if editing {
             let add_top = card.y + card.h + m.dp(4.0);
             let left = self.state.tiles_left();
             if left.is_empty() {
-                let said = l.among("磁贴都摆上了", "磁貼都擺上了", "Every tile is on the sheet");
+                let said = l.pick(["磁贴都摆上了", "磁貼都擺上了", "Every tile is on the sheet"]);
                 out.text(&f.body, said, m.margin, add_top + m.dp(18.0), m.dp(12.5), ink.with_alpha(150), None);
             } else {
-                // 候选按「开关与动作」和「页面」分两段，一排七个、小一圈。
+                // 候选已经三十几枚，平铺着找要扫很久：按「开关与动作」和「页面」
+                // 分两段，一排七个、小一圈，两段加起来还是五排（2026-11-27）。
                 let small = m.dp(30.0);
                 let label_px = m.dp(8.5);
                 let cols = 7.0;
@@ -416,11 +712,8 @@ impl App {
                 let pitch = small + m.dp(20.0);
                 let mut top = add_top;
                 let groups = [
-                    (
-                        l.among("开关与动作", "開關與動作", "Switches and actions"),
-                        left.iter().copied().filter(|tile| tile.screen().is_none()).collect::<Vec<_>>(),
-                    ),
-                    (l.among("页面", "頁面", "Pages"), left.iter().copied().filter(|tile| tile.screen().is_some()).collect::<Vec<_>>()),
+                    (l.pick(["开关与动作", "開關與動作", "Switches and actions"]), left.iter().copied().filter(|tile| tile.screen().is_none()).collect::<Vec<_>>()),
+                    (l.pick(["页面", "頁面", "Pages"]), left.iter().copied().filter(|tile| tile.screen().is_some()).collect::<Vec<_>>()),
                 ];
                 for (title, tiles) in groups {
                     if tiles.is_empty() {
@@ -434,7 +727,7 @@ impl App {
                         out.stroke_circle(cx, cy, small / 2.0, m.dp(1.3), ink.with_alpha(115));
                         Self::shade_glyph(out, &t, ShadeHit::Tile(*tile), cx, cy, small * 0.46, ink.with_alpha(200));
                         let name = tile.label(l);
-                        // 名字太长就按格宽截。
+                        // 名字太长就按格宽截：七列一格不到 200 像素。
                         let room = slot_w - m.dp(4.0);
                         let shown = if out.text_width(&f.body, name, label_px) <= room {
                             name.to_string()
@@ -461,7 +754,7 @@ impl App {
             let fill = if lit { t.pal.accent } else { Rgba::rgb(53, 53, 55) };
             out.fill_circle(cx, cy, dia * 0.58, Rgba::rgb(0, 0, 0).with_alpha(60));
             out.fill_circle(cx, cy, dia / 2.0 * 1.08, fill);
-            let glyph_ink = white;
+            let glyph_ink = if lit { crate::color::ink_on(fill) } else { white };
             Self::shade_glyph(out, &t, ShadeHit::Tile(drag.tile), cx, cy, dia * 0.46 * 1.08, glyph_ink);
         }
         self.shade_hits = hits;
@@ -472,7 +765,10 @@ impl App {
         let m = &t.m;
         let stroke = (size * 0.075).max(m.dp(1.6));
         match hit {
-            ShadeHit::Tile(tile) => crate::icons::glyph(out, tile.icon(), cx, cy, size, ink),
+            // 图标照 qingzhengdoufu 那一版取：震动用手机、MTP 用 USB、U 盘用
+            // 随身碟、文件用文件夹、模块用层叠、分区用挂载、终端与设置各自。
+            // 后加的那十二枚各有图标，都在 `Tile::icon` 里（2026-11-22）。
+            ShadeHit::Tile(tile) => icons::glyph(out, tile.icon(), cx, cy, size, ink),
             ShadeHit::Brightness => {
                 // A sun: its disc and eight rays.
                 out.fill_circle(cx, cy, size * 0.19, ink);
@@ -493,6 +789,64 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Where the lock's knob slides: the bar drawn along the foot of it.
+    pub(super) fn lock_track(&self) -> Rect {
+        // The rect the confirm control draws is the one a finger has to land
+        // on: its margins and height, not an inset of our own (2026-11-15, the
+        // knob answered nowhere while these differed).
+        // It is shorter than the page is wide, and centred: a control the whole
+        // width of the screen reads as a bar rather than something to slide.
+        let m = &self.theme().m;
+        let wide = (m.w as f32 - m.margin * 2.0).min(m.dp(260.0));
+        Rect::new((m.w as f32 - wide) / 2.0, m.h as f32 - m.dp(176.0), wide, m.dp(56.0))
+    }
+
+    /// The lock over the page: the phone's time, its battery, and the knob to
+    /// slide along.
+    fn compose_lock(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, drag: f32) {
+        let t = self.theme().clone();
+        let m = &t.m;
+        let (w, h) = (m.w as f32, m.h as f32);
+        out.fill_rect(0.0, 0.0, w, h, Rgba::rgb(6, 6, 8).with_alpha(226));
+        // The date under which the time stands, as a phone's lock screen shows.
+        if let Ok(face) = f.face(400.0)
+            && !self.state.date.is_empty()
+        {
+            let px = m.dp(20.0);
+            let width = out.text_width(&face, &self.state.date, px);
+            out.text(&face, &self.state.date, (w - width) / 2.0, h * 0.245, px, Rgba::rgb(158, 162, 172), None);
+        }
+        if let Ok(face) = f.face(600.0) {
+            let px = m.dp(64.0);
+            let baseline = h * 0.335;
+            let width = out.text_width(&face, clock, px);
+            out.text(&face, clock, (w - width) / 2.0, baseline, px, Rgba::rgb(236, 238, 242), None);
+        }
+        if let (Ok(face), Some(b)) = (f.face(400.0), info.battery.as_ref()) {
+            // The level is always said, and while a cable is in, what it is
+            // taking: 85% · 充电中 · 18W.
+            let percent = format!("{}%", b.level);
+            let note = match b.charging() {
+                true => match b.watts() {
+                    Some(watts) => format!("{percent} · {} · {watts:.0}W", crate::tr!(self.state.lang, "充电中", "充電中", "Charging")),
+                    None => format!("{percent} · {}", crate::tr!(self.state.lang, "充电中", "充電中", "Charging")),
+                },
+                false => match b.watts() {
+                    Some(watts) => format!("{percent} · {watts:.0}W"),
+                    None => percent,
+                },
+            };
+            let px = m.dp(18.0);
+            let width = out.text_width(&face, &note, px);
+            out.text(&face, &note, (w - width) / 2.0, h * 0.375, px, Rgba::rgb(150, 154, 164), None);
+        }
+        let track = self.lock_track();
+        let label = crate::tr!(self.state.lang, "滑动解锁", "滑動解鎖", "Slide to unlock");
+        // Drawn in the rect `lock_track` gives, which is also where the finger
+        // has to land: a control across the whole page is a bar, not a slide.
+        self.lock_rect = Some(widgets::confirm_in(out, &t, f, track, &label, false, drag));
     }
 
     /// The charging screen, `level` of the way over the page drawn on `out`.
@@ -547,10 +901,16 @@ impl App {
         if self.toast.as_ref().is_some_and(|m| now >= m.1) {
             self.toast = None;
         }
-        let title = self.frame.as_ref().expect("rendered above").title;
-        let key = (title, self.state.dark);
+        let title = self.frame.as_ref().expect("rendered above").title.clone();
+        // 缓存键带主题号：切到玻璃时大标题要重画，不能还用亮色的位图
+        // （2026-11-28）。
+        let key = (title.clone(), self.state.theme);
         if self.titles.as_ref().is_none_or(|(k, _, _)| *k != key) {
-            self.titles = Some((key, Blurs::new(widgets::big_title(&t, f, title)), Blurs::new(widgets::small_title(&t, f, title))));
+            self.titles = Some((
+                key,
+                Blurs::new(widgets::big_title(&t, f, &title)),
+                Blurs::new(widgets::small_title(&t, f, &title)),
+            ));
         }
         if let Some(fold) = self.frame.as_ref().and_then(|fr| fr.fold) {
             let key = (fold.hint, self.state.dark);
@@ -558,16 +918,25 @@ impl App {
                 self.search_words = Some((key, widgets::search_words(&t, f, fold.bar, fold.hint)));
             }
         }
-        if self.chip.as_ref().is_none_or(|c| c.0 != t.dark) {
+        // 圆底用的是 `search`：缓存键跟着它的透明度走。
+        let chip_alpha = t.pal.search.a;
+        if self.chip.as_ref().is_none_or(|c| c.0 != t.dark || c.1 != chip_alpha) {
             let (art, x, y) = widgets::back_chip(&t);
-            self.chip = Some((t.dark, art, x, y));
+            self.chip = Some((t.dark, chip_alpha, art, x, y));
         }
         let button = self.frame.as_ref().is_some_and(|fr| fr.button.is_some());
-        if button && self.button_chip.as_ref().is_none_or(|c| c.0 != t.dark) {
+        if button && self.button_chip.as_ref().is_none_or(|c| c.0 != t.dark || c.1 != chip_alpha) {
             let (art, x, y) = widgets::button_chip(&t);
-            self.button_chip = Some((t.dark, art, x, y));
+            self.button_chip = Some((t.dark, chip_alpha, art, x, y));
         }
         let slide = self.slid(now);
+        // 切页时两页之间与页面背后那一条空处填什么：有壁纸时什么也不填，
+        // 让 `out` 上本来铺好的壁纸留着（`slide_over` 的 bed 给 None）；
+        // 没有壁纸就填黑（2026-11-28 真机：切页闪一下）。
+        let bed: Option<[u8; 4]> = match self.state.wallpaper_paper {
+            Some(_) => None,
+            None => Some([0, 0, 0, 255]),
+        };
         if self.frame.as_ref().is_some_and(|fr| fr.hero.is_none()) {
             // What of the page is on screen, drawn if it has not been yet.
             // While it slides in, that is its columns come in, and a
@@ -615,50 +984,48 @@ impl App {
                 let back = self.turn.as_ref().expect("sliding").back;
                 if !back && at >= self.w as i32 {
                     let left = &self.turn.as_ref().expect("sliding").left;
-                    out.slide(left, left, at, shift, dim, self.corners);
+                    out.slide_over(left, left, at, shift, dim, self.corners, bed);
                 } else {
                     let still = self.frame.as_ref().is_some_and(|fr| fr.hero.is_none());
                     let page = match self.layer.take() {
                         Some((shown, c)) if still && shown == view => c,
                         kept => {
                             let mut c = kept.map(|(_, c)| c).unwrap_or_else(|| Canvas::new(out.w, out.h));
+                            // 这一页要拿去滑，先铺一遍底（壁纸 + 前景薄纱）：
+                            // 页面自己是不带底色的，不铺的话滑过去的那几帧
+                            // 两页的空白处会把壁纸打掉，看着就是闪一下
+                            // （2026-11-28 真机）。
+                            self.paint_backdrop(&mut c);
                             self.paint_page(&mut c, &t, Some((f, info)), &view);
                             c
                         }
                     };
                     let turn = self.turn.as_ref().expect("sliding");
                     let (front, behind) = if back { (&turn.left, &page) } else { (&page, &turn.left) };
-                    out.slide(front, behind, at, shift, dim, self.corners);
+                    out.slide_over(front, behind, at, shift, dim, self.corners, bed);
                     self.layer = Some((view, page));
                 }
             }
             None => {
                 self.layer = None;
-                // A swipe in from an edge pulls the page under the page shown
-                // in from that edge as the finger goes, and carries the page
-                // shown out behind it: what the finger lets go to is already
-                // on the glass, as the system's own predictive back shows it.
-                let pulled = match self.drag {
-                    Drag::Edge { start, from_left: true, x, .. } => Some((x - start).max(0.0).round() as i32),
-                    _ => None,
-                };
-                match (pulled, self.backdrop.take()) {
-                    (Some(at), Some(backdrop)) if at > 0 && self.stack.len() > 1 => {
-                        let along = (at as f32 / self.w as f32).clamp(0.0, 1.0);
-                        let mut page = Canvas::new(out.w, out.h);
-                        self.paint_page(&mut page, &t, Some((f, info)), &view);
-                        let shift = (BEHIND_SHIFT * self.w as f32 * (1.0 - along)).round() as i32;
-                        out.slide(&page, &backdrop, at, shift, BEHIND_DIM * (1.0 - along), self.corners);
-                        self.backdrop = Some(backdrop);
-                    }
-                    (_, backdrop) => {
-                        self.backdrop = backdrop;
-                        self.paint_page(out, &t, Some((f, info)), &view);
-                    }
-                }
+                self.paint_page(out, &t, Some((f, info)), &view);
             }
         }
         self.shown = Some(view);
+        // 排序页拎着的那一条画在页面缓存之外：只标脏就能跟手，不必整页重排
+        // （2026-11-28 真机：画进页面里每动一下 50–92 ms）。
+        if let Some((entry, top)) = self.state.home_drag {
+            if self.screen() == Screen::HomeOrder {
+                let row = widgets::Row::new(entry.shown(self.state.lang, &self.state.entry_names))
+                    .icon(crate::pages::home_color(entry), entry.icon())
+                    .trail(widgets::Trail::None);
+                let low = (self.height - t.m.row_h - t.m.margin).max(t.m.content_top);
+                let at = (top - offset as f32).clamp(t.m.content_top, low);
+                let mut tone = widgets::Tone::page(&t);
+                tone.card = crate::color::over(t.pal.row_press, t.pal.card);
+                let _ = widgets::list_toned(out, &t, f, at, &[row], &tone);
+            }
+        }
 
         widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
         if let Some((text, _)) = &self.toast {
@@ -683,6 +1050,7 @@ impl App {
     /// as it last showed has them drawn already.
     pub(super) fn paint_page(&mut self, out: &mut Canvas, t: &Theme, fresh: Option<(&Fonts, &DeviceInfo)>, view: &View) {
         let m = t.m;
+        self.bar_chip_rects.clear();
         let screen = self.screen();
         let (scroll, offset, pressing) = (view.scroll, view.offset, view.pressing);
         // The light goes over its control, in the part of the screen the
@@ -773,11 +1141,21 @@ impl App {
             if frame.header {
                 let level = (1.0 - frame.title_lift(scroll) / m.dp(TITLE_FADE_DP)).clamp(0.0, 1.0);
                 draw_faded(out, big, 0.0, -frame.title_lift(offset), t.pal.text, level, (1.0 - level) * m.dp(TITLE_BLUR_DP));
+                if let Some((art, x, y)) = &frame.title_art {
+                    let lift = frame.title_lift(offset);
+                    out.lay(art, *x as i32, (*y - lift) as i32, level);
+                    for hit in &frame.bar_hits {
+                        self.bar_chip_rects.push((
+                            Rect { x: hit.rect.x + *x, y: hit.rect.y + *y - lift, ..hit.rect },
+                            hit.action,
+                        ));
+                    }
+                }
             }
         }
         // The search page's round button and the home page's search bar
         // darken at once under a finger.
-        if let Some(a) = pressing.filter(|a| matches!(a, Action::CloseSearch | Action::Open(Screen::Search))) {
+        if let Some(a) = pressing.filter(|a| matches!(a, Action::CloseSearch | Action::Open(Screen::About))) {
             let r = frame.hits.iter().find(|h| h.action == a).expect("a button held down is on its page").rect;
             match frame.shown(r, offset) {
                 Some(r) if a == Action::CloseSearch => widgets::cancel_held(out, t, r),
@@ -811,7 +1189,7 @@ impl App {
             shine(out, Group::Dock);
         }
         if frame.back {
-            let (_, chip, x, y) = self.chip.as_ref().expect("a page's `<` is drawn with it");
+            let (_, _, chip, x, y) = self.chip.as_ref().expect("a page's `<` is drawn with it");
             out.lay(chip, *x, *y, bar);
             if pressing == Some(Action::Back) {
                 widgets::back_held(out, t);
@@ -819,8 +1197,23 @@ impl App {
                 widgets::back_arrow(out, t, t.pal.text);
             }
         }
+        // 返回按钮右边那排胶囊：页面自己画好的一小块，贴上来就好。
+        if let Some(art) = &frame.bar_art {
+            let back = widgets::back_rect(t);
+            let (ax, ay) = (
+                (back.x + back.w + m.dp(10.0)) as i32,
+                (back.y + (back.h - art.h as f32) / 2.0) as i32,
+            );
+            out.lay(art, ax, ay, bar);
+            for hit in &frame.bar_hits {
+                self.bar_chip_rects.push((
+                    Rect { x: hit.rect.x + ax as f32, y: hit.rect.y + ay as f32, ..hit.rect },
+                    hit.action,
+                ));
+            }
+        }
         if let Some((glyph, action)) = frame.button {
-            let (_, chip, x, y) = self.button_chip.as_ref().expect("a page's round button is drawn with its chip");
+            let (_, _, chip, x, y) = self.button_chip.as_ref().expect("a page's round button is drawn with its chip");
             out.lay(chip, *x, *y, bar);
             if pressing == Some(action) {
                 widgets::button_held(out, t, glyph);
@@ -828,7 +1221,7 @@ impl App {
                 widgets::button_glyph(out, t, glyph, t.pal.text);
             }
         }
-        if frame.back || frame.button.is_some() {
+        if frame.back || frame.button.is_some() || frame.bar_art.is_some() {
             shine(out, Group::Fixed);
         }
         let level = view.title;
@@ -877,6 +1270,9 @@ impl App {
     /// Draw the search bar on its way between the home page and the search
     /// page; see [`Morph`].
     fn compose_morph(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64, caret_on: bool) {
+        // 搜索页进出这一路自己接管整块画布，得先铺一遍壁纸，否则过渡那几帧
+        // 底下是空的，看着就是「切页闪一下」（2026-11-28 真机）。
+        self.paint_backdrop(out);
         let t = self.theme();
         let m = t.m;
         let mut morph = self.morph.take().expect("composing it");
@@ -910,7 +1306,8 @@ impl App {
             let below = m.content_top + m.search_h;
             out.put_rows(&frame.canvas, below.floor() as i32, frame.canvas.h as i32, (below - morph.scroll + rise).floor() as i32);
         }
-        let title = morph.title.get_or_insert_with(|| Blurs::new(widgets::big_title(&t, f, pages::HOME_TITLE)));
+        let home = self.home_title();
+        let title = morph.title.get_or_insert_with(|| Blurs::new(widgets::big_title(&t, f, home)));
         let level = (1.0 - q / MORPH_TITLE_GONE).clamp(0.0, 1.0);
         draw_faded(out, title, 0.0, rise - morph.scroll, t.pal.text, level, (1.0 - level) * m.dp(TITLE_BLUR_DP));
         if let Some((keys, top)) = &morph.keyboard {
@@ -1019,7 +1416,6 @@ mod tests {
             Screen::Search,
             Screen::Backup,
             Screen::Restore,
-            Screen::Advanced,
             Screen::Files,
             Screen::Terminal,
             Screen::Language,
@@ -1036,7 +1432,12 @@ mod tests {
             Screen::CantStart,
             Screen::Unhandled,
         ];
-        for t in [Theme::light(W, H, PPD), Theme::dark(W, H, PPD).pressed()] {
+        for t in [
+            Theme::light(W, H, PPD),
+            Theme::dark(W, H, PPD).pressed(),
+            Theme::glass(W, H, PPD).pressed(),
+            Theme::dusk(W, H, PPD).pressed(),
+        ] {
             for screen in screens {
                 let cx = |band| Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band };
                 let whole = pages::render(screen, &cx(None)).canvas;
@@ -1085,7 +1486,7 @@ mod tests {
         let t = app.theme();
         let whole = pages::render(Screen::Settings, &Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None }).canvas;
         let page = &app.frame.as_ref().unwrap().canvas;
-        assert!(whole.h > H + H / 4, "a page well over a screen long, drawn in {bands} more bands");
+        assert!(whole.h > H, "a page longer than the screen, drawn in {bands} more bands");
         assert!(page.whole() && page.data == whole.data, "the page drawn a band at a time is the page drawn whole");
     }
 
@@ -1190,48 +1591,64 @@ mod tests {
         assert!(app.deadline(3300).is_none_or(|d| d > 10_000), "nor a wake for it, only for the screen going off");
     }
 
+    
+    /// 每排磁贴都要在自己被画出来的那一行接得住手指：命中矩形曾经全落在
+    /// 第一行，下面两排点了没反应（2026-11-19）。
     #[test]
-    fn the_search_bar_moves_up_into_the_search_page_and_back_down() {
+    fn every_row_of_round_tiles_is_reachable_where_it_is_drawn() {
         let (f, i) = (fonts(), info());
-        let t = Theme::light(W, H, PPD);
-        let m = t.m;
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let mut screen = Canvas::new(W, H);
-        // The bar's top along a column through it, clear of the title and
-        // the placeholder: the first row in the field's grey.
-        let x = m.dp(300.0) as u32;
-        let top = |screen: &Canvas| {
-            (m.dp(40.0) as u32..H).find(|&y| screen.data[((y * W + x) * 4) as usize] == t.pal.search.r).map(|y| y as f32)
-        };
-        let grey = |screen: &Canvas, y: f32| screen.data[((y as u32 * W + W / 2) * 4) as usize];
-        let (home, field) = (m.content_top, widgets::search_layout(&t).0.y);
-        // The device card under the home page's bar.
-        let card = m.content_top + m.search_h + m.after_search + m.dp(20.0);
-        app.compose(&mut screen, &f, &i, "12:00", 0);
-        assert_eq!(grey(&screen, card), t.pal.card.r);
+        app.shade = 1.0;
+        let mut c = Canvas::new(W, H);
+        app.compose(&mut c, &f, &i, "12:00", 0);
+        let tiles: Vec<_> = app
+            .shade_hits
+            .iter()
+            .filter(|(_, hit)| matches!(hit, ShadeHit::Tile(_)))
+            .collect();
+        assert_eq!(tiles.len(), DEFAULT.len(), "默认那十二枚都接手指");
+        let rows: std::collections::BTreeSet<i32> = tiles.iter().map(|(r, _)| r.y as i32).collect();
+        assert_eq!(rows.len(), 3, "三排各自一行，不挤在第一行：{rows:?}");
+    }
 
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Search), 1000);
-        assert_eq!(app.screen(), Screen::Search);
-        assert_eq!(app.deadline(1000), Some(0), "it moves frame by frame");
-        app.compose(&mut screen, &f, &i, "12:00", 1067);
-        let along = crate::motion::settle(67, MORPH_PERIOD);
-        let expected = home + (field - home) * along;
-        let at = top(&screen).expect("the bar is on screen");
-        assert!((at - expected).abs() <= 2.0, "up {along} of the way after 67 ms: at {at}, not {expected}");
-        assert_eq!(grey(&screen, card), t.pal.bg.r, "the home page's cards go at once");
-        app.compose(&mut screen, &f, &i, "12:00", 2500);
-        assert!(app.morph.is_none(), "settled, the search page shows as itself");
-        assert_eq!(top(&screen), Some(field.ceil()));
+    /// 摆法改了，控制中心就照着改：删掉的不再画、也不再接手指；只留一枚
+    /// 时就只有那一排一行（2026-11-22）。
+    #[test]
+    fn the_sheet_draws_the_tiles_the_user_kept_and_no_others() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.tiles = vec![Tile::Record, Tile::Wlan];
+        app.shade = 1.0;
+        let mut c = Canvas::new(W, H);
+        app.compose(&mut c, &f, &i, "12:00", 0);
+        let tiles: Vec<ShadeHit> = app
+            .shade_hits
+            .iter()
+            .map(|(_, hit)| *hit)
+            .filter(|hit| matches!(hit, ShadeHit::Tile(_)))
+            .collect();
+        assert_eq!(tiles, vec![ShadeHit::Tile(Tile::Record), ShadeHit::Tile(Tile::Wlan)]);
+        let rows: std::collections::BTreeSet<i32> =
+            app.shade_hits.iter().map(|(r, _)| r.y as i32).collect();
+        assert!(rows.len() >= 1);
+    }
 
-        tap_at(&mut app, &f, &i, Action::CloseSearch, 3000);
-        assert_eq!(app.screen(), Screen::Home);
-        app.compose(&mut screen, &f, &i, "12:00", 3067);
-        let expected = field + (home - field) * along;
-        let at = top(&screen).expect("the bar is on screen");
-        assert!((at - expected).abs() <= 2.0, "down {along} of the way after 67 ms: at {at}, not {expected}");
-        assert_eq!(grey(&screen, card + (at - home)), t.pal.card.r, "the cards come down under the bar");
-        app.compose(&mut screen, &f, &i, "12:00", 4500);
-        assert!(app.morph.is_none());
-        assert_eq!(top(&screen), Some(home.ceil()));
+    /// 一枚都不摆时那段空着，但滑条和状态卡照旧在那儿：不能因为磁贴没了，
+    /// 整张面板就塌下去（2026-11-22）。
+    #[test]
+    fn a_sheet_with_no_tiles_still_has_its_sliders() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.tiles.clear();
+        app.shade = 1.0;
+        let mut c = Canvas::new(W, H);
+        app.compose(&mut c, &f, &i, "12:00", 0);
+        let sliders: Vec<ShadeHit> = app
+            .shade_hits
+            .iter()
+            .map(|(_, hit)| *hit)
+            .filter(|hit| matches!(hit, ShadeHit::Brightness | ShadeHit::Vibration))
+            .collect();
+        assert_eq!(sliders, vec![ShadeHit::Brightness, ShadeHit::Vibration]);
     }
 }

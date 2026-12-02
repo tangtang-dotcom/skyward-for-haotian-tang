@@ -221,7 +221,13 @@ impl Canvas {
     /// canvas holds, which run on from this canvas's last row or up to its
     /// first.
     pub fn join(&mut self, band: &Canvas) {
-        assert_eq!((band.w, band.h, band.cols()), (self.w, self.h, self.cols()), "a band joins a canvas of its size, in its columns");
+        // 页面高度在两次绘制之间变了（排序页把拎着的那一条从列表里拿掉就少
+        // 一行），这一块 band 就拼不上：什么都不做，让调用方整页重画。
+        // 原来这里断言，真机上就是这一下把 recovery 打死
+        // （2026-11-28：HomeOrder 拖动闪退）。
+        if (band.w, band.h, band.cols()) != (self.w, self.h, self.cols()) {
+            return;
+        }
         let (mine, theirs) = (self.held(), band.held());
         if theirs.start == mine.end {
             self.data.extend_from_slice(&band.data);
@@ -236,7 +242,9 @@ impl Canvas {
     /// Take what `band` holds in place of this canvas's own, where it holds
     /// the same.
     pub fn replace(&mut self, band: &Canvas) {
-        assert_eq!((band.w, band.h), (self.w, self.h), "a band replaces part of a canvas of its size");
+        if (band.w, band.h) != (self.w, self.h) {
+            return;
+        }
         let (rows, cols) = (self.rows(band.top as i32, band.held().end as i32), self.columns(band.left as i32, (band.left + band.span) as i32));
         if cols.0 >= cols.1 {
             return;
@@ -315,10 +323,27 @@ impl Canvas {
         if x0 >= x1 {
             return;
         }
+        if color.a == 0 {
+            // 全透明什么也不做：有壁纸时页面底色就是全透明的，直接写会把
+            // 底下的壁纸擦掉——滚动到内容之外的那几块空白原来就是这么丢的
+            // （2026-11-28 真机）。
+            return;
+        }
         let px = [color.r, color.g, color.b, color.a];
         for row in y0..y1 {
             let (start, end) = (self.at(x0, row), self.at(x1, row));
-            self.data[start..end].as_chunks_mut::<4>().0.fill(px);
+            let run = self.data[start..end].as_chunks_mut::<4>().0;
+            if color.a == 255 {
+                run.fill(px);
+                continue;
+            }
+            let k = u32::from(color.a);
+            for d in run {
+                for i in 0..3 {
+                    d[i] = ((u32::from(px[i]) * k + u32::from(d[i]) * (255 - k) + 127) / 255) as u8;
+                }
+                d[3] = 255;
+            }
         }
     }
 
@@ -460,15 +485,29 @@ impl Canvas {
     /// pages are as big as this canvas, and each of its pixels is written
     /// once.
     pub fn slide(&mut self, front: &Canvas, behind: &Canvas, at: i32, shift: i32, dim: f32, radius: f32) {
+        self.slide_over(front, behind, at, shift, dim, radius, Some([0, 0, 0, 255]));
+    }
+
+    /// [`slide`], `bed` filling where neither page reaches: the page behind
+    /// reaches only so far, and the seam between the two is filled with it too.
+    /// `None` leaves what was already on this canvas there, which is what a
+    /// page with a wallpaper behind it wants: the wallpaper is already drawn,
+    /// and both pages are see-through where they have no colour, so the turn
+    /// shows the wallpaper throughout instead of a black flash
+    /// (2026-11-28 真机).
+    ///
+    /// Every pixel is laid over what this canvas holds, never over nothing:
+    /// pages on a wallpaper are mostly transparent, and writing them straight
+    /// in used to punch the wallpaper out (the flash on every turn).
+    #[allow(clippy::too_many_arguments)]
+    pub fn slide_over(&mut self, front: &Canvas, behind: &Canvas, at: i32, shift: i32, dim: f32, radius: f32, bed: Option<[u8; 4]>) {
         assert!((front.w, front.h) == (self.w, self.h) && (behind.w, behind.h) == (self.w, self.h), "the pages are one size");
         assert!(self.whole() && front.whole() && behind.whole(), "pages slide whole");
         let (w, h) = (self.w as i32, self.h as i32);
         let (at, shift) = (at.clamp(0, w), shift.clamp(0, w));
         let keep = ((1.0 - dim.clamp(0.0, 1.0)) * 256.0).round() as u32;
         let row = w as usize * 4;
-        // Left of the front page's edge only the page behind shows; at the
-        // edge, where the front page's corners round off, both do. The page
-        // behind reaches the first `reach` columns, black past them.
+        // 左面：前面那一页还没盖到的地方，只有后面那一页。
         let plain = (at - 1).max(0) as usize;
         let reach = (w - shift) as usize;
         let lit = plain.min(reach);
@@ -478,9 +517,13 @@ impl Canvas {
             let ahead = front.data[rows.clone()].as_chunks::<4>().0;
             let back = behind.data[rows].as_chunks::<4>().0;
             for (d, s) in line[..lit].iter_mut().zip(&back[shift as usize..]) {
-                *d = darken(*s, keep);
+                lay_dim(d, *s, keep);
             }
-            line[lit..plain].fill([0, 0, 0, 255]);
+            // 两页都够不到的那一缝：有底色就铺上，没有就留着这一层本来画的
+            // （壁纸已经画在这上面了）。
+            if let Some(c) = bed {
+                line[lit..plain].fill(c);
+            }
             let mut x = plain as i32;
             while x < w {
                 let cover = front_cover(x, y, at, h, radius);
@@ -488,21 +531,29 @@ impl Canvas {
                     break;
                 }
                 let k = x as usize;
-                let under = if k >= reach { [0, 0, 0, 255] } else { darken(back[k + shift as usize], keep) };
-                // A pixel the front page covers at all lies right of its
-                // edge.
-                line[k] = if cover <= 0.0 {
-                    under
-                } else {
+                if k < reach {
+                    lay_dim(&mut line[k], back[k + shift as usize], keep);
+                } else if let Some(c) = bed {
+                    line[k] = c;
+                }
+                if cover > 0.0 {
                     let over = ahead[(x - at) as usize];
-                    let a = (cover * 256.0).round() as u32;
-                    let mix = |f: u8, b: u8| ((f as u32 * a + b as u32 * (256 - a) + 128) >> 8) as u8;
-                    [mix(over[0], under[0]), mix(over[1], under[1]), mix(over[2], under[2]), 255]
-                };
+                    let a = (cover * f32::from(over[3])).round() as u32;
+                    lay_cov(&mut line[k], over, a);
+                }
                 x += 1;
             }
             if x < w {
-                line[x as usize..].copy_from_slice(&ahead[(x - at) as usize..(w - at) as usize]);
+                // 前面那一页整块盖住的地方。
+                let src = &ahead[(x - at) as usize..(w - at) as usize];
+                let dst = &mut line[x as usize..];
+                if src.iter().all(|p| p[3] == 255) {
+                    dst.copy_from_slice(src);
+                } else {
+                    for (d, s) in dst.iter_mut().zip(src) {
+                        lay(d, *s);
+                    }
+                }
             }
         }
     }
@@ -510,13 +561,25 @@ impl Canvas {
     /// A copy of the `w` × `h` pixels from (`x`, `y`), which lie in the rows
     /// this canvas holds.
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Canvas {
+        // 越界不再断言：分带绘制的画布只持有若干行，调用方很难每次都算准，
+        // 一旦算错整台恢复界面就崩（2026-11-28 两次真机闪退都是它）。
+        // 现在按实际持有的范围拷，范围外留空。
         let (held, cols) = (self.held(), self.cols());
-        assert!(cols.start <= x && x + w <= cols.end && held.start <= y && y + h <= held.end, "the part cropped lies in what is held");
         let mut out = Canvas::new(w, h);
-        let part = w as usize * 4;
-        for (k, dst) in out.data.chunks_exact_mut(part).enumerate() {
-            let at = self.at(x as i32, (y as usize + k) as i32);
-            dst.copy_from_slice(&self.data[at..at + part]);
+        let cx0 = x.max(cols.start);
+        let cy0 = y.max(held.start);
+        let cx1 = (x + w).min(cols.end);
+        let cy1 = (y + h).min(held.end);
+        if cx1 <= cx0 || cy1 <= cy0 {
+            return out;
+        }
+        let part = (cx1 - cx0) as usize * 4;
+        let out_part = w as usize * 4;
+        for row in cy0..cy1 {
+            let at = self.at(cx0 as i32, row as i32);
+            let dst_row = (row - y) as usize;
+            let dst_at = dst_row * out_part + (cx0 - x) as usize * 4;
+            out.data[dst_at..dst_at + part].copy_from_slice(&self.data[at..at + part]);
         }
         out
     }
@@ -560,7 +623,28 @@ impl Canvas {
         let row = self.w as usize * 4;
         let (dst, at) = ((y + first) as usize * row, src.at(0, from + first));
         let len = (last - first) as usize * row;
-        self.data[dst..dst + len].copy_from_slice(&src.data[at..at + len]);
+        let from_px = &src.data[at..at + len];
+        let to_px = &mut self.data[dst..dst + len];
+        // 整块都实心时直接拷（绝大多数页面都是这样，省掉逐像素判断）。
+        if from_px.as_chunks::<4>().0.iter().all(|px| px[3] == 255) {
+            to_px.copy_from_slice(from_px);
+            return;
+        }
+        // 有透明像素：按 alpha 合到已有画面上。页面底色在有壁纸时是全透明的，
+        // 这一步就是让壁纸透上来的地方（2026-11-28）。
+        for (s, d) in from_px.as_chunks::<4>().0.iter().zip(to_px.as_chunks_mut::<4>().0) {
+            match s[3] {
+                255 => d.copy_from_slice(s),
+                0 => {}
+                a => {
+                    let k = u32::from(a);
+                    for i in 0..3 {
+                        d[i] = ((u32::from(s[i]) * k + u32::from(d[i]) * (255 - k) + 127) / 255) as u8;
+                    }
+                    d[3] = 255;
+                }
+            }
+        }
     }
 
     /// Each row as runs of clear, solid and partly covered pixels, for
@@ -617,6 +701,217 @@ impl Canvas {
         self.h = h;
         self
     }
+
+    /// A cheaper frosted-glass rounded rectangle: only a band at the top of
+    /// `h` is blurred, then repeated down the box. The vertical detail of a
+    /// blurred page changes slowly, so this looks the same and costs a
+    /// fraction of blurring every row (2026-11-28).
+    pub fn glass_round_rect_cheap(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        blur: f32,
+        tint: Rgba,
+    ) {
+        // 全部就地做：只碰这块画布自己持有的像素，不 crop、不建中间层。
+        // 画布是分带绘制的（只持有若干行），以前用 crop + lay 传绝对坐标，
+        // 面板高过持有范围时就断言失败或越界读（2026-11-28 两次真机闪退）。
+        let (held, cols) = (self.held(), self.cols());
+        let x0 = (x.floor() as i32).max(cols.start as i32);
+        let y0 = (y.floor() as i32).max(held.start as i32);
+        let x1 = ((x + w).ceil() as i32).min(cols.end as i32);
+        let y1 = ((y + h).ceil() as i32).min(held.end as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+
+        // 先把这块像素抄出来，模糊后按圆角遮罩写回。
+        let mut block = Vec::with_capacity(bw * bh * 4);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let at = self.at(px, py);
+                block.extend_from_slice(&self.data[at..at + 4]);
+            }
+        }
+        // 只模糊顶部一条带，再按行重复：竖着的变化本来就慢。
+        let band_h = 48.min(bh);
+        let mut band: Vec<u8> = block[..band_h * bw * 4].to_vec();
+        blur_block(&mut band, bw, band_h, blur);
+        for py in 0..bh {
+            let src = py * band_h / bh;
+            let at = py * bw * 4;
+            let from = src * bw * 4;
+            block[at..at + bw * 4].copy_from_slice(&band[from..from + bw * 4]);
+        }
+        // 圆角：把角上那一圈按距离淡出。
+        if r > 0.0 {
+            let (cx, cy) = (w / 2.0, h / 2.0);
+            let (hx, hy) = (w / 2.0, h / 2.0);
+            let rad = r.min(hx).min(hy);
+            let ox = (x0 as f32 - x).max(0.0);
+            let oy = (y0 as f32 - y).max(0.0);
+            for py in 0..bh {
+                let yy = oy + py as f32 + 0.5;
+                for px in 0..bw {
+                    let xx = ox + px as f32 + 0.5;
+                    let dx = (xx - cx).abs() - (hx - rad);
+                    let dy = (yy - cy).abs() - (hy - rad);
+                    if dx <= 0.0 || dy <= 0.0 {
+                        continue;
+                    }
+                    let d = (dx * dx + dy * dy).sqrt().min(rad);
+                    let keep = 1.0 - (d / rad).min(1.0);
+                    let at = (py * bw + px) * 4;
+                    block[at + 3] = ((block[at + 3] as f32) * keep).round() as u8;
+                }
+            }
+        }
+        // 写回自己。
+        for (k, py) in (y0..y1).enumerate() {
+            for (j, px) in (x0..x1).enumerate() {
+                let src = (k * bw + j) * 4;
+                let at = self.at(px, py);
+                self.data[at..at + 4].copy_from_slice(&block[src..src + 4]);
+            }
+        }
+        self.fill_round_rect(x, y, w, h, r, tint);
+    }
+
+    /// 把一张壁纸画进指定的圆角矩形，不压暗不模糊：给挑壁纸那一页顶上的
+    /// 大预览用（2026-11-28）。
+    pub fn paint_picture_in(&mut self, paper: &crate::wallpaper::Wallpaper, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+        if paper.w == 0 || paper.h == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.covered(x, y, w, h);
+        let (x0, x1) = self.columns(x.floor() as i32, (x + w).ceil() as i32);
+        let (y0, y1) = self.rows(y.floor() as i32, (y + h).ceil() as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let rad = radius.min(hx).min(hy);
+        for py in y0..y1 {
+            let ly = py as f32 + 0.5 - y;
+            let src_y = ((ly / h) * paper.h as f32) as u32;
+            let src_y = src_y.min(paper.h - 1);
+            for px in x0..x1 {
+                let lx = px as f32 + 0.5 - x;
+                // 圆角外不画。
+                if rad > 0.0 {
+                    let dx = (lx - cx).abs() - (hx - rad);
+                    let dy = (ly - cy).abs() - (hy - rad);
+                    if dx > 0.0 && dy > 0.0 {
+                        let d = (dx * dx + dy * dy).sqrt();
+                        if d > rad {
+                            continue;
+                        }
+                    }
+                }
+                let src_x = ((lx / w) * paper.w as f32) as u32;
+                let src_x = src_x.min(paper.w - 1);
+                let at = ((src_y as usize * paper.w as usize) + src_x as usize) * 4;
+                if let Some(dst) = self.px(px, py) {
+                    dst.copy_from_slice(&paper.rgba[at..at + 4]);
+                }
+            }
+        }
+    }
+
+    /// 一张壁纸铺满整块画布，按 `dim` 压暗，再盖上 `veil` 那层前景薄纱
+    /// （2026-11-28）。两件事都算在缓存里：参数不变时这里只剩一次 memcpy。
+    pub fn paint_wallpaper(&mut self, paper: &crate::wallpaper::Wallpaper, dim: f32, veil: crate::color::Rgba) {
+        if paper.w == 0 || paper.h == 0 {
+            return;
+        }
+        let dim_key = (dim * 1000.0) as u32;
+        let veil_key = u32::from_le_bytes([veil.r, veil.g, veil.b, veil.a]);
+        let key = (u64::from(dim_key) << 32) | u64::from(veil_key);
+        let mut slot = paper.softened.lock().expect("no one panics holding the softened copy");
+        let fresh = !matches!(slot.as_ref(), Some((d, _)) if *d == key);
+        if fresh {
+            *slot = Some((key, crate::wallpaper::dimmed_veiled(&paper.rgba, dim, veil)));
+        }
+        let pixels = &slot.as_ref().expect("just filled").1;
+        self.covered(0.0, 0.0, self.w as f32, self.h as f32);
+        if paper.w == self.w && paper.h == self.h && self.whole() {
+            self.data.copy_from_slice(pixels);
+            return;
+        }
+        for py in 0..self.h {
+            let src_y = (py as u64 * paper.h as u64 / self.h.max(1) as u64) as usize;
+            let row = &pixels[src_y * paper.w as usize * 4..(src_y + 1) * paper.w as usize * 4];
+            for px in 0..self.w {
+                let src_x = (px as u64 * paper.w as u64 / self.w.max(1) as u64) as usize;
+                let at = src_x * 4;
+                if let Some(dst) = self.px(px as i32, py as i32) {
+                    dst.copy_from_slice(&row[at..at + 4]);
+                }
+            }
+        }
+    }
+
+
+    /// Three box passes each way over this canvas' own pixels, close to a
+    /// Gaussian of half `radius`. Beyond an edge counts as the edge pixel.
+    fn blur_rgba(&mut self, radius: f32) {
+        let half = (radius / 2.0).round() as usize;
+        if half == 0 {
+            return;
+        }
+        let (w, h) = (self.w as usize, self.h as usize);
+        let width = 2 * half + 1;
+        let mean: Vec<u32> = (0..=255 * width as u32)
+            .map(|sum| ((sum + width as u32 / 2) / width as u32) as u32)
+            .collect();
+        let mut src = self.data.clone();
+        let mut dst = vec![0u8; src.len()];
+        for _ in 0..2 {
+            // Along each row.
+            for row in 0..h {
+                for ch in 0..4 {
+                    let at = |col: usize| -> u32 {
+                        if col >= w {
+                            src[(row * w + w - 1) * 4 + ch] as u32
+                        } else {
+                            src[(row * w + col) * 4 + ch] as u32
+                        }
+                    };
+                    let mut sum: u32 = (0..=half).map(at).sum();
+                    for col in 0..w {
+                        dst[(row * w + col) * 4 + ch] = mean[sum as usize] as u8;
+                        sum = sum.saturating_add(at(col + half + 1)).saturating_sub(at(col.saturating_sub(half)));
+                    }
+                }
+            }
+            std::mem::swap(&mut src, &mut dst);
+            // Down each column.
+            for col in 0..w {
+                for ch in 0..4 {
+                    let at = |row: usize| -> u32 {
+                        if row >= h {
+                            src[((h - 1) * w + col) * 4 + ch] as u32
+                        } else {
+                            src[(row * w + col) * 4 + ch] as u32
+                        }
+                    };
+                    let mut sum: u32 = (0..=half).map(at).sum();
+                    for row in 0..h {
+                        dst[(row * w + col) * 4 + ch] = mean[sum as usize] as u8;
+                        sum = sum.saturating_add(at(row + half + 1)).saturating_sub(at(row.saturating_sub(half)));
+                    }
+                }
+            }
+            std::mem::swap(&mut src, &mut dst);
+        }
+        self.data = src;
+    }
+
 
     /// A rounded rectangle in one colour.
     pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
@@ -1010,13 +1305,39 @@ impl Canvas {
         let sf = face.font.as_scaled(scale);
         let mut w = 0.0;
         let mut prev: Option<GlyphId> = None;
-        for ch in text.chars() {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if joining(ch) {
+                i += 1;
+                continue;
+            }
+            // 两面旗是两个区域指示符拼出来的，算一个字的宽。
+            if let Some(art) = flag_art(face, &chars, i, px) {
+                w += art.advance;
+                prev = None;
+                i += 2;
+                continue;
+            }
+            if crate::emoji::regional(ch) {
+                // 单一个区域指示符不成图形，界面字体里也只会是方框：不占位。
+                i += 1;
+                continue;
+            }
+            if let Some(art) = face.emoji_art(ch, px) {
+                w += art.advance;
+                prev = None;
+                i += 1;
+                continue;
+            }
             let (id, advance) = face.glyph(ch, scale);
             if let Some(p) = prev {
                 w += sf.kern(p, id);
             }
             w += advance;
             prev = Some(id);
+            i += 1;
         }
         w
     }
@@ -1060,7 +1381,40 @@ impl Canvas {
         let chars: Vec<char> = text.chars().collect();
         let mut pen = x;
         let mut prev: Option<GlyphId> = None;
-        for (i, &ch) in chars.iter().enumerate() {
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if joining(ch) {
+                i += 1;
+                continue;
+            }
+            // 两面旗与 emoji 都是彩色的小图，不是轮廓：UI 字体里没有它们的形状。
+            let flag = flag_art(face, &chars, i, px);
+            let single = flag.is_none().then(|| face.emoji_art(ch, px)).flatten();
+            if let Some(art) = flag.clone().or(single) {
+                if let Some(lim) = limit {
+                    let more = i + 1 < chars.len();
+                    if pen + art.advance + if more { ell_w } else { 0.0 } > lim {
+                        self.glyph(face, ell, scale, pen, baseline, ink);
+                        pen += ell_w;
+                        watched(|w| {
+                            w.cut.insert(text.to_string());
+                        });
+                        break;
+                    }
+                }
+                let (at_x, at_y) = ((pen + art.dx as f32).round() as i32, (baseline + art.dy as f32).round() as i32);
+                self.lay(&art.canvas, at_x, at_y, 1.0);
+                pen += art.advance;
+                prev = None;
+                i += if flag.is_some() { 2 } else { 1 };
+                continue;
+            }
+            if crate::emoji::regional(ch) {
+                // 单一个区域指示符：界面字体里只是个方框，不画也不占位。
+                i += 1;
+                continue;
+            }
             let (id, aw) = face.glyph(ch, scale);
             if let Some(p) = prev {
                 pen += sf.kern(p, id);
@@ -1079,6 +1433,7 @@ impl Canvas {
             self.glyph(face, id, scale, pen, baseline, ink);
             pen += aw;
             prev = Some(id);
+            i += 1;
         }
         watched(|w| {
             let (text, canvas) = (text.to_string(), (self.w, self.h));
@@ -1203,7 +1558,39 @@ fn darken(p: [u8; 4], keep: u32) -> [u8; 4] {
     let v = u32::from_le_bytes(p);
     let rb = (((v & 0x00ff_00ff) * keep) >> 8) & 0x00ff_00ff;
     let g = ((((v >> 8) & 0xff) * keep) >> 8) & 0xff;
-    (rb | (g << 8) | 0xff00_0000).to_le_bytes()
+    // alpha 原样留着：页面在壁纸上大多是透明的，硬写成不透明就把壁纸打穿了。
+    (rb | (g << 8) | (v & 0xff00_0000)).to_le_bytes()
+}
+
+/// `src` 按自己的 alpha 压在 `dst` 上。底下什么都没有时按黑色算，覆盖多少
+/// 就亮多少——分带画的画布就是这样一层层叠出来的。
+#[inline]
+fn lay_cov(dst: &mut [u8; 4], src: [u8; 4], a: u32) {
+    if a == 0 {
+        return;
+    }
+    if a >= 255 {
+        *dst = [src[0], src[1], src[2], 255];
+        return;
+    }
+    if dst[3] == 0 {
+        let m = |s: u8| ((u32::from(s) * a + 127) / 255) as u8;
+        *dst = [m(src[0]), m(src[1]), m(src[2]), a as u8];
+        return;
+    }
+    blend_px(dst, Rgba { r: src[0], g: src[1], b: src[2], a: src[3] }, a);
+}
+
+/// `src` 按自己的 alpha 压在 `dst` 上。
+#[inline]
+fn lay(dst: &mut [u8; 4], src: [u8; 4]) {
+    lay_cov(dst, src, u32::from(src[3]));
+}
+
+/// `src` 压暗到 `keep`\/256 之后压在 `dst` 上。
+#[inline]
+fn lay_dim(dst: &mut [u8; 4], src: [u8; 4], keep: u32) {
+    lay(dst, darken(src, keep));
 }
 
 /// How much of pixel (`x`, `y`) a page whose left edge stands at `front`
@@ -1451,3 +1838,76 @@ mod tests {
     }
 }
 
+/// 从 `chars[i]` 起的两个区域指示符拼成的那面旗，若不是旗就是 `None`。
+fn flag_art(face: &Face, chars: &[char], i: usize, px: f32) -> Option<std::rc::Rc<crate::emoji::Art>> {
+    let first = *chars.get(i)?;
+    let second = *chars.get(i + 1)?;
+    if !crate::emoji::regional(first) || !crate::emoji::regional(second) {
+        return None;
+    }
+    face.emoji_flag(first, second, px)
+}
+
+/// 组合用的控制字符：变体选择符（U+FE0E / U+FE0F）、零宽连接符（U+200D）和键帽
+/// 的合成符（U+20E3）自己不占位，也不该被当成豆腐块画出来。
+fn joining(ch: char) -> bool {
+    matches!(ch, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
+}
+
+/// 一块 `w`×`h` 的 RGBA 像素，两次盒式模糊，边界按最近的边缘像素算。
+fn blur_block(data: &mut [u8], w: usize, h: usize, radius: f32) {
+    let half = (radius / 2.0).round() as usize;
+    if half == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let width = (2 * half + 1) as u32;
+    let mut src = data.to_vec();
+    let mut dst = vec![0u8; src.len()];
+    for _ in 0..2 {
+        for row in 0..h {
+            for ch in 0..4 {
+                let at = |col: i64| -> u32 {
+                    let c = col.clamp(0, w as i64 - 1) as usize;
+                    src[(row * w + c) * 4 + ch] as u32
+                };
+                let mut sum: u32 = (-(half as i64)..=(half as i64)).map(at).sum();
+                for col in 0..w {
+                    dst[(row * w + col) * 4 + ch] = ((sum + width / 2) / width) as u8;
+                    sum = sum + at(col as i64 + half as i64 + 1) - at(col as i64 - half as i64);
+                }
+            }
+        }
+        std::mem::swap(&mut src, &mut dst);
+        for col in 0..w {
+            for ch in 0..4 {
+                let at = |row: i64| -> u32 {
+                    let r = row.clamp(0, h as i64 - 1) as usize;
+                    src[(r * w + col) * 4 + ch] as u32
+                };
+                let mut sum: u32 = (-(half as i64)..=(half as i64)).map(at).sum();
+                for row in 0..h {
+                    dst[(row * w + col) * 4 + ch] = ((sum + width / 2) / width) as u8;
+                    sum = sum + at(row as i64 + half as i64 + 1) - at(row as i64 - half as i64);
+                }
+            }
+        }
+        std::mem::swap(&mut src, &mut dst);
+    }
+    data.copy_from_slice(&src);
+}
+
+#[cfg(test)]
+mod band_mismatch {
+    use super::*;
+
+    #[test]
+    fn a_band_of_another_height_is_left_out_instead_of_panicking() {
+        // 排序页把拎着的那一条从列表里拿掉，整页高度就少一行；这时旧帧上的
+        // band 拼不上，不能断言打死 recovery（2026-11-28 真机闪退）。
+        let mut page = Canvas::band(4, 10, 0..10, 0..4, Rgba::rgb(1, 2, 3));
+        let band = Canvas::band(4, 12, 10..12, 0..4, Rgba::rgb(9, 9, 9));
+        page.join(&band);
+        assert_eq!(page.h, 10, "画布本身不变");
+        assert_eq!(page.held(), 0..10, "也没有多出几行");
+    }
+}

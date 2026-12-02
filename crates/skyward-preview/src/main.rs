@@ -1537,6 +1537,7 @@ fn skyward_newest() -> Newest {
             sha256: "9f6165079529418d8f6635beddfdd9abf9a70c89d69eb467a9922b0db69bfaf1".into(),
         }),
         via: None,
+        notes: Vec::new(),
     }
 }
 
@@ -1615,6 +1616,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
             design: Some(6_800_000),
             full: Some(6_543_000),
             voltage: Some(4_442_000),
+            current: Some(-1_200_000),
             // The recovery has no fast charging handshake with the charger.
             quick: false,
             plugged: true,

@@ -1,7 +1,6 @@
 //! 用户装在 data 分区里的应用：`/data/app/<包名>-<散列>/` 一套 apk，安装时间记在
 //! `/data/system/packages.xml` 的 `first-install-time`。
 
-#![allow(clippy::collapsible_if, clippy::let_and_return)]
 use std::path::Path;
 
 /// 一台手机上装着的应用，按安装时间从新到旧。
@@ -420,9 +419,385 @@ mod tests {
     }
 
     #[test]
+    fn 有损_webp_的图标也解得开() {
+        // 64×64 的纯色有损 WebP（PIL 生成），文件头是 RIFF/WEBP。
+        let b64 = "UklGRlIAAABXRUJQVlA4IEYAAAAQBACdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2APwAACDQri2IXGAUQAD+6zb///OJY6nd3Z///NgQM0PnpFa4mPUcAAAA";
+        let bytes = crate::app::dataapp::base64_decode(b64).expect("sample");
+        assert_eq!(&bytes[..4], b"RIFF");
+        let (w, h, rgba) = super::decode_icon(&bytes, 32);
+        assert_eq!((w, h), (32, 32), "缩到 32 见方");
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        // 中间那点是不透明的蓝色系。
+        let at = ((16 * 32 + 16) * 4) as usize;
+        assert_eq!(rgba[at + 3], 255, "不透明");
+        assert!(rgba[at + 2] > rgba[at], "偏蓝");
+    }
+
+    #[test]
     fn 目录名去掉散列就是包名() {
         assert_eq!(package_of("com.example.one-xyz123"), "com.example.one");
         assert_eq!(package_of("io.github.mangi.eta.beta-hWRNOoUANvr2r8ZCjq-nOg=="), "io.github.mangi.eta.beta");
         assert_eq!(package_of("nodash"), "nodash");
+    }
+}
+/// APK 里最合适的那张启动图标：`res/mipmap-*/ic_launcher.png|webp` 一类，
+/// 按密度挑；同一密度下 PNG 优先（解码路径更短）。
+pub fn icon_png(names: impl Iterator<Item = String>, mut read: impl FnMut(&str) -> Option<Vec<u8>>) -> Vec<u8> {
+    let mut best: Option<(u8, u8, String)> = None;
+    for name in names {
+        let lower_name = name.to_lowercase();
+        if !name.starts_with("res/") || !(lower_name.ends_with(".png") || lower_name.ends_with(".webp")) {
+            continue;
+        }
+        let lower = lower_name;
+        let looks_right = lower.contains("ic_launcher") || lower.ends_with("/icon.png") || lower.ends_with("/icon.webp");
+        if !looks_right {
+            continue;
+        }
+        let density = if lower.contains("xxxhdpi") {
+            5
+        } else if lower.contains("xxhdpi") {
+            4
+        } else if lower.contains("xhdpi") {
+            3
+        } else if lower.contains("hdpi") {
+            2
+        } else if lower.contains("mdpi") {
+            1
+        } else {
+            0
+        };
+        // PNG 排在 WebP 前面：同一密度下先取它。
+        let kind = if lower.ends_with(".png") { 1 } else { 0 };
+        if best.as_ref().is_none_or(|(d, k, _)| (density, kind) > (*d, *k)) {
+            best = Some((density, kind, name));
+        }
+    }
+    best.and_then(|(_, _, name)| read(name.as_str())).unwrap_or_default()
+}
+
+/// 一份 PNG 解成 RGBA，并缩到 `side` 见方（最近邻，够清楚也够快）。
+pub fn decode_icon(png_bytes: &[u8], side: u32) -> (u32, u32, Vec<u8>) {
+    let empty = (0, 0, Vec::new());
+    if png_bytes.is_empty() || side == 0 {
+        return empty;
+    }
+    // WebP 与 PNG 都是常见的图标格式，按文件头分开走。
+    if png_bytes.len() > 12 && &png_bytes[..4] == b"RIFF" && &png_bytes[8..12] == b"WEBP" {
+        return decode_webp(png_bytes, side);
+    }
+    let decoder = png::Decoder::new(png_bytes);
+    let Ok(mut reader) = decoder.read_info() else { return empty };
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let Ok(info) = reader.next_frame(&mut buf) else { return empty };
+    let (w, h) = (info.width.max(1), info.height.max(1));
+    let src = &buf[..info.buffer_size()];
+    let channels = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return empty,
+    };
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let sx = (x as u64 * w as u64 / side as u64) as u32;
+            let sy = (y as u64 * h as u64 / side as u64) as u32;
+            let at = ((sy * w + sx) as usize) * channels;
+            let px = match channels {
+                4 => [src[at], src[at + 1], src[at + 2], src[at + 3]],
+                3 => [src[at], src[at + 1], src[at + 2], 255],
+                2 => [src[at], src[at], src[at], src[at + 1]],
+                _ => [src[at], src[at], src[at], 255],
+            };
+            let to = ((y * side + x) * 4) as usize;
+            out[to..to + 4].copy_from_slice(&px);
+        }
+    }
+    (side, side, out)
+}
+
+/// 一份 WebP（有损或无损都行）解成 RGBA，缩到 `side` 见方。
+fn decode_webp(bytes: &[u8], side: u32) -> (u32, u32, Vec<u8>) {
+    let empty = (0, 0, Vec::new());
+    let Ok(mut decoder) = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)) else { return empty };
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return empty;
+    }
+    let has_alpha = decoder.has_alpha();
+    let channels = if has_alpha { 4 } else { 3 };
+    let mut buf = vec![0u8; (w as usize) * (h as usize) * channels];
+    if decoder.read_image(&mut buf).is_err() {
+        return empty;
+    }
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let sx = (x as u64 * w as u64 / side as u64) as u32;
+            let sy = (y as u64 * h as u64 / side as u64) as u32;
+            let at = ((sy * w + sx) as usize) * channels;
+            let px = if channels == 4 {
+                [buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]
+            } else {
+                [buf[at], buf[at + 1], buf[at + 2], 255]
+            };
+            let to = ((y * side + x) * 4) as usize;
+            out[to..to + 4].copy_from_slice(&px);
+        }
+    }
+    (side, side, out)
+}
+
+/// 只给测试用的一小段 base64 解码。
+#[cfg(test)]
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for c in text.bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = TABLE.iter().position(|&t| t == c)? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 自适应图标（`mipmap-anydpi-v26/ic_launcher.xml`）里 `<foreground>` 指向的
+/// 资源 id。前景图才是有画面的那一层。
+pub fn adaptive_foreground(xml: &[u8]) -> Option<u32> {
+    foreground_id(xml, "foreground")
+}
+
+/// 同一个资源 id 在各配置变体下的字符串（图标就是各个密度的路径）。
+pub fn resolve_paths(arsc: &[u8], id: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = u16_at(arsc, 2).unwrap_or(12) as usize;
+    let table_size = u32_at(arsc, 4).unwrap_or(arsc.len() as u32) as usize;
+    let global = at;
+    while at + 8 <= arsc.len().min(table_size) {
+        let Some(kind) = u16_at(arsc, at) else { break };
+        let Some(header) = u16_at(arsc, at + 2).map(|v| v as usize) else { break };
+        let Some(size) = u32_at(arsc, at + 4).map(|v| v as usize) else { break };
+        if size < 8 || at + size > arsc.len() {
+            break;
+        }
+        if kind == 0x0200 && u32_at(arsc, at + 8) == Some(id >> 24) {
+            let mut p = at + header;
+            while p + 8 <= at + size {
+                let Some(k) = u16_at(arsc, p) else { break };
+                let Some(h) = u16_at(arsc, p + 2).map(|v| v as usize) else { break };
+                let Some(sz) = u32_at(arsc, p + 4).map(|v| v as usize) else { break };
+                if sz < 8 {
+                    break;
+                }
+                if k == 0x0201 && arsc.get(p + 8) == Some(&(((id >> 16) & 0xff) as u8)) {
+                    let entry_count = u32_at(arsc, p + 12).unwrap_or(0) as usize;
+                    let entries_start = u32_at(arsc, p + 16).unwrap_or(0) as usize;
+                    let index = (id & 0xffff) as usize;
+                    if index < entry_count {
+                        if let Some(offset) = u32_at(arsc, p + h + index * 4).map(|v| v as usize) {
+                            if offset != 0xffff_ffff {
+                                let e = p + entries_start + offset;
+                                let flags = u16_at(arsc, e + 2).unwrap_or(0);
+                                let (data_kind, data) = if flags & 0x0008 != 0 {
+                                    (arsc.get(e + 7).copied().unwrap_or(0), u32_at(arsc, e + 8).unwrap_or(0))
+                                } else {
+                                    let esize = u16_at(arsc, e).unwrap_or(8) as usize;
+                                    (arsc.get(e + esize + 3).copied().unwrap_or(0), u32_at(arsc, e + esize + 4).unwrap_or(0))
+                                };
+                                if data_kind == 0x03 {
+                                    if let Some(text) = pool_at(arsc, global, data as usize) {
+                                        if !text.is_empty() {
+                                            out.push(text);
+                                        }
+                                    }
+                                } else if data_kind == 0x01 && data != id {
+                                    // 值的是一条引用：跟过去继续找，最多三层。
+                                    out.extend(resolve_paths(arsc, data));
+                                }
+                            }
+                        }
+                    }
+                }
+                p += sz;
+            }
+        }
+        at += size;
+    }
+    out
+}
+
+/// 一份 AXML 里名为 `want` 的元素上 `drawable` 那个属性（资源 id）。
+fn foreground_id(xml: &[u8], want: &str) -> Option<u32> {
+    let mut at = u16_at(xml, 2)? as usize;
+    let mut strings: Vec<String> = Vec::new();
+    while at + 8 <= xml.len() {
+        let kind = u16_at(xml, at)?;
+        let header = u16_at(xml, at + 2)? as usize;
+        let size = u32_at(xml, at + 4)? as usize;
+        if size < 8 || at + size > xml.len() {
+            break;
+        }
+        if kind == 0x0001 {
+            let count = u32_at(xml, at + 8)? as usize;
+            let flags = u32_at(xml, at + 16)?;
+            let start = u32_at(xml, at + 20)? as usize;
+            strings.clear();
+            for i in 0..count {
+                let Some(off) = u32_at(xml, at + header + i * 4) else { break };
+                let mut p = at + start + off as usize;
+                let text = if flags & 0x100 != 0 {
+                    p += 2;
+                    let mut bytes = Vec::new();
+                    while let Some(&b) = xml.get(p) {
+                        if b == 0 {
+                            break;
+                        }
+                        bytes.push(b);
+                        p += 1;
+                    }
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    let n = u16_at(xml, p)? as usize;
+                    p += 2;
+                    let mut units = Vec::with_capacity(n);
+                    for k in 0..n {
+                        units.push(u16_at(xml, p + k * 2)?);
+                    }
+                    String::from_utf16_lossy(&units)
+                };
+                strings.push(text);
+            }
+        } else if kind == 0x0102 {
+            let ext = at + header;
+            let name = strings.get(u32_at(xml, ext + 4)? as usize).map(String::as_str).unwrap_or("");
+            if name == want {
+                let attr_start = u16_at(xml, ext + 8)? as usize;
+                let attr_size = u16_at(xml, ext + 10)? as usize;
+                let count = u16_at(xml, ext + 12)? as usize;
+                for i in 0..count {
+                    let a = ext + attr_start + i * attr_size;
+                    let key = strings.get(u32_at(xml, a + 4)? as usize).map(String::as_str).unwrap_or("");
+                    if key == "drawable" {
+                        return u32_at(xml, a + 16);
+                    }
+                }
+            }
+        }
+        at += size;
+    }
+    None
+}
+
+fn u16_at(d: &[u8], at: usize) -> Option<u16> {
+    d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+    d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn pool_at(d: &[u8], at: usize, n: usize) -> Option<String> {
+    let count = u32_at(d, at + 8)? as usize;
+    if n >= count {
+        return None;
+    }
+    let flags = u32_at(d, at + 16)?;
+    let start = u32_at(d, at + 20)? as usize;
+    let header = u16_at(d, at + 2)? as usize;
+    let off = u32_at(d, at + header + n * 4)? as usize;
+    let mut p = at + start + off;
+    if flags & 0x100 != 0 {
+        p += 2;
+        let mut bytes = Vec::new();
+        while let Some(&b) = d.get(p) {
+            if b == 0 {
+                break;
+            }
+            bytes.push(b);
+            p += 1;
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        let len = u16_at(d, p)? as usize;
+        p += 2;
+        let mut units = Vec::with_capacity(len);
+        for k in 0..len {
+            units.push(u16_at(d, p + k * 2)?);
+        }
+        Some(String::from_utf16_lossy(&units))
+    }
+}
+
+#[cfg(test)]
+mod real_apks {
+    //! 真机上的 APK：手上有一批拷到 /storage 的样本，能跑就跑，跑不到就跳过。
+
+    use super::*;
+    use std::io::Read;
+
+    fn samples() -> Vec<std::path::PathBuf> {
+        let dir = std::path::Path::new("/storage/emulated/0/MT2/mcp/apks");
+        let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
+        list.flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "apk"))
+            .collect()
+    }
+
+    /// 一个 APK 的名字：字面量或资源表里查到的那个。
+    pub fn label_of(path: &std::path::Path) -> Option<String> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut zip = zip::ZipArchive::new(file).ok()?;
+        let mut manifest = Vec::new();
+        zip.by_name("AndroidManifest.xml").ok()?.read_to_end(&mut manifest).ok()?;
+        if let Some(text) = literal_label(&manifest) {
+            return Some(text);
+        }
+        let id = label_id(&manifest)?;
+        let mut arsc = Vec::new();
+        zip.by_name("resources.arsc").ok()?.read_to_end(&mut arsc).ok()?;
+        resolve_string(&arsc, id)
+    }
+
+    #[test]
+    fn 真机上的应用大多能从资源表里读出名字() {
+        let list = samples();
+        if list.is_empty() {
+            return; // 没有样本就跳过
+        }
+        let mut named = 0;
+        let mut shown = Vec::new();
+        for path in &list {
+            let pkg = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match label_of(path) {
+                Some(text) if !text.is_empty() => {
+                    named += 1;
+                    if shown.len() < 6 {
+                        shown.push(format!("{pkg} → {text}"));
+                    }
+                }
+                _ => {
+                    if shown.len() < 12 {
+                        shown.push(format!("{pkg} → （未读到）"));
+                    }
+                }
+            }
+        }
+        println!("读到名字 {named}/{}", list.len());
+        for line in &shown {
+            println!("  {line}");
+        }
+        assert!(named * 10 >= list.len() * 8, "至少八成能读出名字，实际 {named}/{}", list.len());
     }
 }

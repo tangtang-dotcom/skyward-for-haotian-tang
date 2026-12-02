@@ -1,9 +1,6 @@
 //! The picture the phone's own system shows for its owner, read from the
 //! user's photo and cut to the circle the pages draw it in.
 
-// 从 s17 原样搬来，以下都是纯风格 lint（多余 as / chunks_exact / is_multiple_of），放过。
-#![allow(clippy::unnecessary_cast, clippy::chunks_exact_to_as_chunks, clippy::manual_is_multiple_of)]
-
 use anyhow::{anyhow, ensure, Context, Result};
 use std::path::Path;
 
@@ -69,7 +66,7 @@ pub(crate) fn png_pixels(bytes: &[u8], path: &Path) -> Result<(Vec<u8>, u32, u32
 
 /// A JPEG's pixels, as three channels.
 pub(crate) fn jpeg_pixels(bytes: &[u8], path: &Path) -> Result<(Vec<u8>, u32, u32, usize)> {
-    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+    let mut decoder = zune_jpeg::JpegDecoder::new(bytes);
     // The decoder's own errors are not std ones, so they are said as they come.
     decoder.decode_headers().map_err(|e| anyhow!("read {}: {e:?}", path.display()))?;
     let (w, h) = decoder.dimensions().ok_or_else(|| anyhow!("{} is a picture of no size", path.display()))?;

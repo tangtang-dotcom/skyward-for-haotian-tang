@@ -24,18 +24,6 @@ const LANGUAGES: &[Language] = &[
     language("Hans", "zh-Hans", "Chinese in simplified characters, as mainland China writes it."),
     language("Hant", "zh-Hant", "Chinese in traditional characters, as Taiwan writes it."),
     language("En", "en", "English."),
-    language("Tr", "tr", "Turkish."),
-    language("Ru", "ru", "Russian."),
-    language("Uk", "uk", "Ukrainian."),
-    language("Es", "es", "Spanish, as Spain and Latin America both read it."),
-    language("PtBr", "pt-BR", "Portuguese, as Brazil writes it."),
-    language("Id", "id", "Indonesian."),
-    language("Vi", "vi", "Vietnamese."),
-    language("De", "de", "German."),
-    language("Fr", "fr", "French."),
-    language("It", "it", "Italian."),
-    language("Pl", "pl", "Polish."),
-    language("Ja", "ja", "Japanese."),
 ];
 
 /// The language every other is held to: each has its texts, with the same
@@ -75,7 +63,7 @@ const FORMS: [(&str, PluralCategory); 6] = [
     ("other", PluralCategory::Other),
 ];
 
-fn main() {
+fn build_languages() {
     let folder = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("locales");
     println!("cargo:rerun-if-changed={}", folder.display());
     let known: BTreeSet<String> = LANGUAGES.iter().map(|l| format!("{}.toml", l.tag)).collect();
@@ -91,7 +79,6 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     fs::write(Path::new(&out).join("lang.rs"), languages(&catalogs).to_string()).unwrap();
     fs::write(Path::new(&out).join("texts.rs"), texts(&catalogs, reference).to_string()).unwrap();
-    build_pinyin();
 }
 
 /// Read the file of the language `tag`.
@@ -457,4 +444,9 @@ fn build_pinyin() {
     }
     println!("cargo:rerun-if-changed=../../third_party/aosp-pinyin");
     println!("cargo:rerun-if-changed=native");
+}
+
+fn main() {
+    build_languages();
+    build_pinyin();
 }

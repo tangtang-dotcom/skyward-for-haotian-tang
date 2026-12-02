@@ -28,6 +28,8 @@ pub struct Newest {
     /// The mirror that answered in GitHub's place, such as gh-proxy.com; none
     /// where GitHub itself answered.
     pub via: Option<String>,
+    /// What the release says it changed, cut to the few lines shown.
+    pub notes: Vec<String>,
 }
 
 /// A phone's build in a release, which is Skyward's image for the phone.
@@ -73,6 +75,9 @@ impl Build {
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
+    /// What the release says of itself, as it was written.
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +118,7 @@ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
             Some(Build { sha256: sha256.to_lowercase(), name: a.name, url: a.url, link: a.browser_download_url, size: a.size })
         }
     };
-    Ok(Newest { version: version.to_string(), newer: newest.newer_than(this), build, via: None })
+    Ok(Newest { version: version.to_string(), newer: newest.newer_than(this), build, via: None, notes: brief(release.body.as_deref()) })
 }
 
 /// A version as the fork names its releases: the three numbers Cargo takes,
@@ -158,6 +163,68 @@ impl Version {
 /// Ask GitHub for Skyward's newest release, and its build for the phone
 /// `codename` names, as the build of version `running`: of GitHub's own
 /// address, and then of each mirror of it, while the network allows them.
+fn brief(body: Option<&str>) -> Vec<String> {
+    let Some(body) = body else { return Vec::new() };
+    let head = match body.find("\n## ") {
+        Some(at) => &body[..at],
+        None => body,
+    };
+    both(head, body)
+}
+
+fn both<'a>(head: &'a str, body: &'a str) -> Vec<String> {
+    let from_head = points(head);
+    if from_head.is_empty() { points(body) } else { from_head }
+}
+
+fn points(text: &str) -> Vec<String> {
+    const MOST: usize = 6;
+    const LONGEST: usize = 64;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let rest = match line.strip_prefix("**") {
+            Some(_) => continue,
+            None => match line.strip_prefix(['-', '*', '·', '•']) {
+                Some(rest) => rest,
+                None => continue,
+            },
+        };
+        let plain = plain_words(rest);
+        if plain.is_empty() {
+            continue;
+        }
+        let cut = match plain.chars().count() > LONGEST {
+            true => {
+                let mut short: String = plain.chars().take(LONGEST).collect();
+                short.push('…');
+                short
+            }
+            false => plain,
+        };
+        out.push(cut);
+        if out.len() == MOST {
+            break;
+        }
+    }
+    out
+}
+
+fn plain_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('[') {
+        out.push_str(&rest[..at]);
+        let Some(close) = rest[at..].find(']') else { break };
+        let Some(after) = rest[at + close..].strip_prefix("](") else { break };
+        let Some(end) = after.find(')') else { break };
+        out.push_str(&rest[at + 1..at + close]);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out.chars().filter(|c| !matches!(c, '*' | '`' | '#')).collect::<String>().trim().to_string()
+}
+
 pub fn ask(agent: &ureq::Agent, codename: &str, running: &str) -> Result<Newest> {
     ask_candidates(agent, mirror::candidates(LATEST), codename, running)
 }

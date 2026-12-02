@@ -153,16 +153,44 @@ pub struct Theme {
     pub hero: Hero,
     pub m: Metrics,
     pub dark: bool,
+    /// 盖在壁纸上的那一层薄纱。页面上直接画的字（大标题、分区名、主题名）
+    /// 压的是它，不是主题自己的页面色，所以它的厚薄由「前景」那根滑杆定。
+    /// 没有壁纸时 alpha 是 0，等于不盖（2026-11-28）。
+    pub veil: Rgba,
 }
 
 impl Theme {
     /// `px_per_dp` is the panel density over 160, e.g. 3.0 at 480 dpi.
     pub fn light(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme { pal: LIGHT, hero: LIGHT_HERO, m: metrics(w, h, px_per_dp), dark: false }
+        Theme { pal: LIGHT, hero: LIGHT_HERO, m: metrics(w, h, px_per_dp), dark: false, veil: Rgba::rgb(0, 0, 0).with_alpha(0) }
     }
 
     pub fn dark(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme { pal: DARK, hero: DARK_HERO, m: metrics(w, h, px_per_dp), dark: true }
+        Theme { pal: DARK, hero: DARK_HERO, m: metrics(w, h, px_per_dp), dark: true, veil: Rgba::rgb(0, 0, 0).with_alpha(0) }
+    }
+
+    /// The glass theme: pale blue cards with light showing through. 2026-11-28.
+    pub fn glass(w: u32, h: u32, px_per_dp: f32) -> Self {
+        Theme { pal: GLASS, hero: GLASS_HERO, m: metrics(w, h, px_per_dp), dark: false, veil: Rgba::rgb(0, 0, 0).with_alpha(0) }
+    }
+
+    /// Dusk: the glass theme at night -- a deep blue sheet with translucent
+    /// cards and the same blue-violet accent. 2026-11-28.
+    pub fn dusk(w: u32, h: u32, px_per_dp: f32) -> Self {
+        Theme { pal: DUSK, hero: DUSK_HERO, m: metrics(w, h, px_per_dp), dark: true, veil: Rgba::rgb(0, 0, 0).with_alpha(0) }
+    }
+
+    /// Which of the four themes this is: 0 light, 1 dark, 2 glass, 3 dusk.
+    pub fn id(&self) -> u8 {
+        if self.pal.accent == DUSK.accent {
+            3
+        } else if self.dark {
+            1
+        } else if self.pal.accent == GLASS.accent {
+            2
+        } else {
+            0
+        }
     }
 
     /// This theme with every card as it shows behind a row held down.
@@ -282,6 +310,90 @@ const LIGHT: Palette = Palette {
     shadow: Rgba::rgb(0, 0, 0).with_alpha(27),
 };
 
+/// 柔光：淡蓝底、透光白卡、蓝紫点缀。名字只换显示的字，配色都是常量
+/// （2026-11-28）。
+const GLASS: Palette = Palette {
+    bg: Rgba::rgb(226, 236, 250),
+    card: Rgba::rgb(255, 255, 255).with_alpha(224),
+    text: Rgba::rgb(24, 34, 58),
+    subtitle: Rgba::rgb(86, 102, 134),
+    value: Rgba::rgb(132, 148, 182),
+    section: Rgba::rgb(102, 128, 180),
+    chevron: Rgba::rgb(150, 169, 205),
+    accent: Rgba::rgb(66, 118, 238),
+    track: Rgba::rgb(200, 214, 240),
+    switch_off: Rgba::rgb(193, 206, 231),
+    search: Rgba::rgb(214, 226, 246).with_alpha(230),
+    search_icon: Rgba::rgb(118, 139, 181),
+    placeholder: Rgba::rgb(24, 40, 74).with_alpha(84),
+    badge: Rgba::rgb(218, 232, 254),
+    avatar: Rgba::rgb(186, 205, 238),
+    avatar_glyph: Rgba::rgb(255, 255, 255),
+    status: Rgba::rgb(48, 66, 104),
+    battery: BatteryInk {
+        charging: Rgba::rgb(29, 205, 58),
+        low: Rgba::rgb(230, 75, 59),
+        level: Rgba::rgb(24, 38, 70).with_alpha(206),
+        empty: Rgba::rgb(24, 38, 70).with_alpha(84),
+        bolt: Rgba::rgb(24, 38, 70).with_alpha(180),
+    },
+    mono_icon: Rgba::rgb(148, 167, 205),
+    danger: Rgba::rgb(226, 72, 68),
+    danger_soft: Rgba::rgb(250, 226, 226),
+    info: Rgba::rgb(48, 68, 110),
+    outline: Rgba::rgb(86, 104, 142),
+    spec_label: Rgba::rgb(112, 132, 172),
+    row_press: Rgba::rgb(46, 90, 180).with_alpha(28),
+    button_press: Rgba::rgb(46, 90, 180).with_alpha(24),
+    round: Rgba::rgb(226, 236, 252),
+    round_mark: Rgba::rgb(128, 149, 190),
+    updown: Rgba::rgb(184, 200, 230),
+    popup: Rgba::rgb(248, 251, 255).with_alpha(244),
+    shadow: Rgba::rgb(24, 48, 96).with_alpha(48),
+};
+
+/// 暗光：柔光的夜间版——近黑的深灰蓝底、透光灰蓝卡、蓝紫点缀。底色别太蓝
+/// （2026-11-28 真机反馈：整屏蓝得发腻）。
+const DUSK: Palette = Palette {
+    bg: Rgba::rgb(20, 23, 31),
+    card: Rgba::rgb(38, 44, 60).with_alpha(226),
+    text: Rgba::rgb(232, 236, 246),
+    subtitle: Rgba::rgb(152, 160, 182),
+    value: Rgba::rgb(116, 126, 152),
+    section: Rgba::rgb(102, 114, 148),
+    chevron: Rgba::rgb(76, 84, 108),
+    accent: Rgba::rgb(112, 152, 242),
+    track: Rgba::rgb(42, 48, 64),
+    switch_off: Rgba::rgb(56, 62, 82),
+    search: Rgba::rgb(38, 44, 60).with_alpha(230),
+    search_icon: Rgba::rgb(128, 138, 166),
+    placeholder: Rgba::rgb(220, 226, 242).with_alpha(84),
+    badge: Rgba::rgb(38, 48, 76),
+    avatar: Rgba::rgb(58, 66, 88),
+    avatar_glyph: Rgba::rgb(190, 198, 220),
+    status: Rgba::rgb(218, 224, 240),
+    battery: BatteryInk {
+        charging: Rgba::rgb(29, 205, 58),
+        low: Rgba::rgb(230, 75, 59),
+        level: Rgba::rgb(230, 234, 246).with_alpha(226),
+        empty: Rgba::rgb(230, 234, 246).with_alpha(92),
+        bolt: Rgba::rgb(230, 234, 246).with_alpha(200),
+    },
+    mono_icon: Rgba::rgb(120, 130, 160),
+    danger: Rgba::rgb(255, 100, 94),
+    danger_soft: Rgba::rgb(58, 32, 40),
+    info: Rgba::rgb(206, 212, 232),
+    outline: Rgba::rgb(150, 160, 190),
+    spec_label: Rgba::rgb(124, 134, 166),
+    row_press: Rgba::rgb(160, 180, 235).with_alpha(30),
+    button_press: Rgba::rgb(160, 180, 235).with_alpha(26),
+    round: Rgba::rgb(42, 50, 70),
+    round_mark: Rgba::rgb(130, 142, 176),
+    updown: Rgba::rgb(60, 70, 96),
+    popup: Rgba::rgb(42, 50, 70),
+    shadow: Rgba::rgb(0, 0, 0).with_alpha(80),
+};
+
 const DARK: Palette = Palette {
     bg: Rgba::rgb(0, 0, 0),
     card: Rgba::rgb(28, 28, 28),
@@ -352,4 +464,24 @@ const DARK_HERO: Hero = Hero {
     title: Rgba::rgb(244, 245, 248),
     value: Rgba::rgb(157, 161, 188),
     chevron: Rgba::rgb(118, 122, 160),
+};
+
+/// 关于页在玻璃主题下的那片流动色场：用亮色的光晕，卡片改为淡蓝透光。
+const GLASS_HERO: Hero = Hero {
+    glow: &glow::GLASS,
+    version: Rgba::rgb(24, 34, 58).with_alpha(153),
+    card: Rgba::rgb(255, 255, 255).with_alpha(150),
+    title: Rgba::rgb(24, 34, 58),
+    value: Rgba::rgb(102, 120, 160),
+    chevron: Rgba::rgb(140, 160, 198),
+};
+
+/// 关于页在暗光主题下的流动色场：冷灰光晕、低透明灰蓝卡。
+const DUSK_HERO: Hero = Hero {
+    glow: &glow::DUSK,
+    version: Rgba::rgb(232, 236, 246).with_alpha(153),
+    card: Rgba::rgb(38, 46, 66).with_alpha(150),
+    title: Rgba::rgb(232, 236, 246),
+    value: Rgba::rgb(152, 162, 190),
+    chevron: Rgba::rgb(112, 124, 156),
 };

@@ -56,7 +56,7 @@ impl App {
         match done {
             Ok(()) => {
                 let l = self.state.lang;
-                self.say(l.among("镜像已删除", "映像檔已刪除", "The image is deleted"), now);
+                self.say(l.pick(["镜像已删除", "映像檔已刪除", "The image is deleted"]), now);
             }
             Err(why) => self.say(&why, now),
         }

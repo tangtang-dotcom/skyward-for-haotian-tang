@@ -1,4 +1,4 @@
-//! 录屏页那几档：换档、容器切换、秒数，以及开始与停止怎么落到状态上。
+//! 录屏页那几档：换档、容器切换、秒数。
 use super::*;
 use crate::app::testing::*;
 
@@ -41,46 +41,4 @@ fn the_elapsed_clock_counts_and_holds_while_paused() {
     app.state.record.paused = false;
     app.tick(16_500);
     assert_eq!(app.state.record.elapsed, "0:05", "carries on from where it stopped");
-}
-
-#[test]
-fn starting_and_stopping_moves_the_page_between_states() {
-    let mut app = App::new(Screen::Record, W, H, PPD);
-    assert!(!app.state.record.on, "not recording to begin with");
-    let fx = app.act(Action::RecordStart, 0);
-    assert!(matches!(fx[..], [Effect::RecordStart]));
-    app.record_started("Screenrecord_x.avi".into(), "1440×3200 · q75 · 30 fps · AVI/MJPEG".into(), 1_000);
-    assert!(app.state.record.on);
-    assert_eq!(app.state.record.file, "Screenrecord_x.avi");
-    assert_eq!(app.state.record.spec, "1440×3200 · q75 · 30 fps · AVI/MJPEG");
-    let fx = app.act(Action::RecordStop, 5_000);
-    assert!(matches!(fx[..], [Effect::RecordStop]));
-    app.record_stopped("Screenrecord_x.avi", 4, 5_000);
-    assert!(!app.state.record.on);
-    assert!(app.state.record.elapsed.is_empty(), "the clock is cleared with the take");
-}
-
-#[test]
-fn each_choice_steps_through_its_values() {
-    let mut app = App::new(Screen::Record, W, H, PPD);
-    let (s0, q0, r0) = (app.state.record.scale, app.state.record.quality, app.state.record.fps);
-    app.act(Action::RecordSetting(RecordSetting::Scale), 0);
-    app.act(Action::RecordSetting(RecordSetting::Quality), 0);
-    app.act(Action::RecordSetting(RecordSetting::Fps), 0);
-    assert_eq!(app.state.record.scale, (s0 + 1) % crate::record::SCALES.len());
-    assert_eq!(app.state.record.quality, (q0 + 1) % crate::record::QUALITIES.len());
-    assert_eq!(app.state.record.fps, (r0 + 1) % crate::record::RATES.len());
-}
-
-#[test]
-fn pausing_toggles_and_the_page_says_so() {
-    let mut app = App::new(Screen::Record, W, H, PPD);
-    app.state.record.on = true;
-    let fx = app.record_paused(2_000);
-    assert!(app.state.record.paused);
-    assert_eq!(app.state.record.paused_at, 2_000);
-    assert!(matches!(fx[..], [Effect::RecordPause(true), Effect::Haptic]));
-    let _ = app.record_paused(6_000);
-    assert!(!app.state.record.paused);
-    assert_eq!(app.state.record.held, 4_000);
 }

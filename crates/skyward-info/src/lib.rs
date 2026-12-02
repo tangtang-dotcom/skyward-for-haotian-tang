@@ -19,6 +19,18 @@ use std::sync::Mutex;
 /// one is `0.3.1.3`.
 pub const VERSION: &str = "0.5.1.3";
 
+/// The release this build was made for, where the build named one.
+pub const RELEASE: &str = match option_env!("SKYWARD_RELEASE") {
+    Some(tag) => tag,
+    None => "",
+};
+
+/// The version this build shows: the named release, else its own version.
+pub const RUNNING: &str = match option_env!("SKYWARD_RELEASE") {
+    Some(tag) => tag,
+    None => VERSION,
+};
+
 /// Who made this build, shown beside its version on the specs page's Recovery
 /// version card. Set at build time from `SKYWARD_BUILDER` by `build.rs`;
 /// absent when the build did not name anyone, and then the row is not shown.
@@ -127,6 +139,8 @@ pub struct Battery {
     pub full: Option<u64>,
     /// Voltage in µV.
     pub voltage: Option<u64>,
+    /// Current in µA, as the kernel signs it: negative while charging.
+    pub current: Option<i64>,
     /// A charger charging it quickly, as Xiaomi's Qualcomm phones tell
     /// beside their power supplies.
     pub quick: bool,
@@ -136,6 +150,12 @@ pub struct Battery {
 }
 
 impl Battery {
+    /// The power going in or out of the battery, in watts.
+    pub fn watts(&self) -> Option<f32> {
+        let (current, voltage) = (self.current?, self.voltage?);
+        Some((current.unsigned_abs() as f32 * voltage as f32) / 1e12)
+    }
+
     /// Whether it charges, or is full and topped up.
     pub fn charging(&self) -> bool {
         matches!(self.charge, Charge::Charging | Charge::Full)
@@ -455,6 +475,7 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?,
         full: parse_opt(dir.join("charge_full"), "charge_full")?,
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
+        current: parse_opt(dir.join("current_now"), "current_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
         // turbo and super, which the stock SystemUI all counts quick.
         quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")?.is_some_and(|k| (1..=4).contains(&k)),

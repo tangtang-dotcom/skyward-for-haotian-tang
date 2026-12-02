@@ -34,6 +34,9 @@ impl App {
         // The `<` comes up with the finger, before its page goes.
         let view = View { pressing: None, ..view };
         let t = self.theme();
+        // 这一页要拿去滑，先铺一遍底（壁纸 + 前景薄纱），否则滑走的那几帧
+        // 页面自带的那点底色会把壁纸擦掉，看着就是闪一下（2026-11-28 真机）。
+        self.paint_backdrop(&mut left);
         self.paint_page(&mut left, &t, None, &view);
         // A page left within the first frames of sliding in, before it was
         // drawn across, shows its colour where it was not drawn yet.
@@ -89,6 +92,18 @@ impl App {
         }
         let left = self.screen();
         match left {
+            // 从壁纸文件夹页返回：草稿路径直接落定，并且重新列一遍。原来只有
+            // 按「完成」才会列，从这一页退回去列表还是空的（2026-11-29 真机）。
+            Screen::WallpaperFolder => {
+                let dir = self.state.wallpaper_dir_edit.trim().to_string();
+                if !dir.is_empty() && dir != self.state.wallpaper_dir {
+                    self.state.wallpaper_dir = dir;
+                    self.state.wallpaper_dir_files.clear();
+                    self.state.wallpaper_dir_note = None;
+                }
+                // 从这一页退回去算「定了」：允许把还不存在的文件夹建出来。
+                fx.push(Effect::ListWallpapers { create: true });
+            }
             Screen::Mount => self.state.mount_failure = None,
             // A slot picked and not switched to is put down.
             Screen::Slot => self.state.next_slot = None,
@@ -107,6 +122,12 @@ impl App {
                     return vec![Effect::ReadDir(up)];
                 }
                 // Leaving the file manager puts a picked entry down.
+                self.state.clip = None;
+            }
+            Screen::FilesOtg => {
+                if let Some(up) = self.state.otg.up() {
+                    return vec![Effect::ReadOtg(up)];
+                }
                 self.state.clip = None;
             }
             Screen::Choose(place) => {
@@ -179,17 +200,15 @@ impl App {
             }
             // The page stays while Skyward is updated: once downloaded, the
             // build is written at once, which nothing may cut short.
-            Screen::SkywardUpdate => match self.state.skyward_job.as_ref().filter(|j| j.outcome.is_none()).map(|j| j.stage) {
-                Some(Some(SkywardStage::Write { .. })) => {
+            Screen::SkywardUpdate => {
+                if matches!(
+                    self.state.skyward_job.as_ref().filter(|j| j.outcome.is_none()).map(|j| j.stage),
+                    Some(Some(SkywardStage::Write { .. }))
+                ) {
                     self.say(l.pick(texts::toast::back::WRITING), now);
                     return fx;
                 }
-                Some(_) => {
-                    self.say(l.pick(WAIT_OR_STOP), now);
-                    return fx;
-                }
-                None => {}
-            },
+            }
             // A restore that has begun writing cannot be stopped.
             Screen::BackupJob => {
                 let job = self.state.backup_job.as_ref().expect("the backup page shows work");
@@ -200,23 +219,6 @@ impl App {
                     return fx;
                 }
                 self.state.backup_job = None;
-            }
-            // Leaving a module puts a removal asked for, and not confirmed,
-            // down.
-            Screen::ModuleInfo => self.state.module_confirm = None,
-            // Leaving the partitions pages puts the choices made, and not
-            // confirmed, down.
-            Screen::Partitions => self.state.dump_pick = None,
-            Screen::ImageBackup => {
-                self.state.dump_pick = None;
-                self.state.image_pick = None;
-                self.state.image_action = ImageAction::Restore;
-            }
-            // 离开 vbmeta 页：放下没确认的改动与选中的副本。
-            Screen::Avb => {
-                self.state.vbmeta_pick = None;
-                self.state.vbmeta_asking = false;
-                self.state.avb_pending = None;
             }
             _ => {}
         }
@@ -302,7 +304,7 @@ impl App {
     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
             Screen::Mount => vec![Effect::ReadMounts],
-            // Root 的页与其三页进来就把现状读一遍：KernelSU、Magisk、模块。
+            // Root 的页与它的三页进来就把现状读一遍：KernelSU、Magisk、模块。
             Screen::Root => {
                 let mut fx = vec![Effect::ReadKernelSu, Effect::ReadMagisk];
                 if self.state.latest_kernelsu.is_none() {
@@ -332,12 +334,60 @@ impl App {
                 }
                 fx
             }
+            Screen::DataAppInfo => {
+                self.state.app_confirm = None;
+                Vec::new()
+            }
+            Screen::SystemApps => {
+                self.state.sys_page = 0;
+                // 每次都重读停用状态（可能刚在系统里改过），列表只第一次读。
+                let mut fx = vec![Effect::ReadAppStates];
+                if self.state.sys_apps.is_none() {
+                    fx.push(Effect::ReadSystemApps);
+                }
+                fx
+            }
+            Screen::DataApps => {
+                // 只在第一次进来时读；之后再进直接用记下的列表，不再扫一遍。
+                // 一进来就扫，会让人觉得"每次都在加载、点了没反应"（2026-11-18）。
+                self.state.app_arrivals += 1;
+                if matches!(self.state.apps, Some(Ok(_))) {
+                    Vec::new()
+                } else {
+                    vec![Effect::ReadDataApps]
+                }
+            }
+            Screen::Modules => {
+                self.state.modules = None;
+                self.state.module_page = 0;
+                vec![Effect::ReadModules]
+            }
             Screen::Filesystems => vec![Effect::ReadFilesystems],
+            // Opening the page reads the charger, so it says what the phone is
+            // taking rather than what it was taking when last looked at.
+            Screen::Charge => vec![Effect::ChargeWatch],
+            Screen::Layout => vec![Effect::ReadLayouts],
+            // 进挑壁纸页时列一遍文件夹，并顺手把前几张缩略图算好（2026-11-28）。
+            // 只是进来看看：不建目录。
+            Screen::WallpaperBrowse => vec![Effect::ListWallpapers { create: false }],
+            Screen::LayoutBrowse => vec![Effect::ReadDir(self.state.layout_dir.path.clone())],
+            Screen::Partitions => {
+                self.state.dump_pick = None;
+                vec![Effect::ReadPartitions]
+            }
+            Screen::ImageBackup => {
+                self.state.dump_pick = None;
+                self.state.image_pick = None;
+                self.state.image_action = ImageAction::Restore;
+                self.state.confirm = 0.0;
+                let (storage, usb) = self.image_places();
+                vec![Effect::ReadPartitions, Effect::FindImages { storage, usb }]
+            }
             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
             Screen::Systems => vec![Effect::ReadSystems],
-            Screen::Charge => vec![Effect::ChargeWatch],
             Screen::Restore => vec![self.find_backups()],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
+            Screen::FilesOtg => vec![Effect::ReadOtg(self.state.otg.path.clone())],
             Screen::Choose(place) if self.state.place_open(place) => vec![Effect::ReadPlace(place, self.state.folder(s).path.clone())],
             Screen::Search => {
                 self.state.search.clear();
@@ -370,54 +420,6 @@ impl App {
                 vec![Effect::CheckSkyward]
             }
             Screen::Wlan if self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On) => vec![Effect::ScanWlan],
-            // The modules page reads the modules afresh each time it opens.
-            Screen::Modules => {
-                self.state.modules = None;
-                vec![Effect::ReadModules]
-            }
-            // 应用列表页每次打开都重读。
-            Screen::DataApps => {
-                self.state.apps = None;
-                vec![Effect::ReadDataApps]
-            }
-            Screen::SystemApps => {
-                self.state.sys_apps = None;
-                vec![Effect::ReadSystemApps, Effect::ReadAppStates]
-            }
-            Screen::StoppedApps => vec![Effect::ReadAppStates],
-            // 进详情页时把上一次没确认的卸载放下：换一个应用（或系统应用）时
-            // 不能还立着上一张滑动卡，否则会把旧的那一条删掉。
-            Screen::DataAppInfo => {
-                self.state.app_confirm = None;
-                Vec::new()
-            }
-            // The partitions page reads the partition table each time it
-            // opens.
-            Screen::Partitions => {
-                self.state.dump_pick = None;
-                vec![Effect::ReadPartitions]
-            }
-            // The images page reads both the table and the images kept.
-            Screen::ImageBackup => {
-                self.state.dump_pick = None;
-                self.state.image_pick = None;
-                self.state.image_action = ImageAction::Restore;
-                self.state.confirm = 0.0;
-                let (storage, usb) = self.image_places();
-                vec![Effect::ReadPartitions, Effect::FindImages { storage, usb }]
-            }
-            // vbmeta 页读两个开关与两处备份。
-            Screen::Avb => {
-                self.state.vbmeta_copies = None;
-                self.state.vbmeta_pick = None;
-                self.state.vbmeta_asking = false;
-                self.state.avb = None;
-                self.state.avb_pending = None;
-                self.state.avb_notice = None;
-                self.state.confirm = 0.0;
-                let (storage, usb) = self.vbmeta_places();
-                vec![Effect::AvbRead, Effect::FindVbmeta { storage, usb }]
-            }
             _ => Vec::new(),
         }
     }
@@ -446,11 +448,14 @@ mod tests {
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Settings));
         app.frame(&f, &i);
-        app.touch(Touch::Down(700.0, 2400.0), &f, 0);
+        // 从下面那条列表行上起手：滑杆上的拖动会被滑杆吃掉（2026-11-28）。
+        app.touch(Touch::Down(700.0, 2900.0), &f, 0);
+        app.touch(Touch::Move(700.0, 2600.0), &f, 0);
         app.touch(Touch::Move(700.0, 2200.0), &f, 0);
-        app.touch(Touch::Move(700.0, 2100.0), &f, 0);
+        app.touch(Touch::Move(700.0, 2000.0), &f, 0);
         app.touch(Touch::Up, &f, 0);
-        assert_eq!(app.top().1, 300.0);
+        assert_eq!(app.top().1, app.max_scroll());
+        app.tick(1000);
         tap_back(&mut app, &f, &i, 0);
         assert_eq!(app.screen(), Screen::Home);
     }
@@ -458,12 +463,16 @@ mod tests {
     #[test]
     fn a_page_opened_slides_in_over_the_page_it_opens_from_and_back_off_it() {
         let (f, i) = (fonts(), info());
+        // 分区管理默认在首页「其他」；让高级页先显示它，从这里起滑（2026-11-27）。
         let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.home_sections.iter_mut().for_each(|s| s.collapsed = false);
+        app.state.home_rest_collapsed = false;
+        app.refresh();
         let mut c = Canvas::new(W, H);
         app.compose(&mut c, &f, &i, "12:00", 0);
         let home = shot(&c);
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Mount), 1000);
-        assert_eq!(app.screen(), Screen::Mount);
+        tap_at(&mut app, &f, &i, Action::Open(Screen::Partitions), 1000);
+        assert_eq!(app.screen(), Screen::Partitions);
         assert_eq!(app.deadline(1000), Some(0), "it slides frame by frame");
         // The slide sets off with its first frame, the page opened still
         // past the right edge.
@@ -483,7 +492,7 @@ mod tests {
         assert!((front as f32 / W as f32 - 0.728).abs() < 0.01, "about three quarters of the way in after 50 ms: {front}");
 
         tap_back(&mut app, &f, &i, 4000);
-        assert_eq!(app.screen(), Screen::Home);
+        assert_eq!(app.screen(), Screen::Home, "back to the page it opened from");
         app.compose(&mut c, &f, &i, "12:00", 4000);
         let first = shot(&c);
         app.compose(&mut c, &f, &i, "12:00", 4060);
@@ -501,11 +510,14 @@ mod tests {
     fn a_page_sliding_has_its_leading_corners_rounded_as_the_screens_are() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.home_sections.iter_mut().for_each(|s| s.collapsed = false);
+        app.state.home_rest_collapsed = false;
+        app.refresh();
         app.set_screen_corners(140.0);
         let mut c = Canvas::new(W, H);
         app.compose(&mut c, &f, &i, "12:00", 0);
         let home = shot(&c);
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Mount), 1000);
+        tap_at(&mut app, &f, &i, Action::Open(Screen::Partitions), 1000);
         app.compose(&mut c, &f, &i, "12:00", 1000);
         app.compose(&mut c, &f, &i, "12:00", 1050);
         let mid = shot(&c);
@@ -522,10 +534,14 @@ mod tests {
     #[test]
     fn a_finger_brings_a_sliding_page_to_rest_and_a_page_never_shown_gives_way_at_once() {
         let (f, i) = (fonts(), info());
+        // 分区管理默认在首页「其他」；让高级页先显示它（2026-11-27）。
         let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.home_sections.iter_mut().for_each(|s| s.collapsed = false);
+        app.state.home_rest_collapsed = false;
+        app.refresh();
         let mut c = Canvas::new(W, H);
         app.compose(&mut c, &f, &i, "12:00", 0);
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Mount), 1000);
+        tap_at(&mut app, &f, &i, Action::Open(Screen::Partitions), 1000);
         app.compose(&mut c, &f, &i, "12:00", 1000);
         app.touch(Touch::Down(W as f32 / 2.0, H as f32 / 2.0), &f, 1030);
         assert!(app.turn.is_none(), "a finger brings it to rest");
@@ -535,24 +551,22 @@ mod tests {
         // stands: what replaces it shows at once.
         app.refresh();
         tap_back(&mut app, &f, &i, 2000);
-        assert_eq!(app.screen(), Screen::Home);
+        assert_eq!(app.screen(), Screen::Home, "back to the page it opened from");
         assert!(app.turn.is_none());
     }
 
     #[test]
     fn every_unfinished_entry_now_opens_its_page() {
         let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
-        let routes: [(Screen, Screen); 13] = [
-            (Screen::Home, Screen::Search),
+        let routes: [(Screen, Screen); 10] = [
             (Screen::Home, Screen::Backup),
             (Screen::Home, Screen::Restore),
-            (Screen::Home, Screen::Advanced),
-            (Screen::Advanced, Screen::Files),
-            (Screen::Advanced, Screen::Terminal),
-            (Screen::Advanced, Screen::Logs),
+            (Screen::Home, Screen::Files),
+            // 终端与日志默认搬到了首页「其他」（2026-11-27）。
+            (Screen::Home, Screen::Terminal),
+            (Screen::Home, Screen::Logs),
             (Screen::Settings, Screen::Language),
             (Screen::Settings, Screen::TimeZone),
-            (Screen::Settings, Screen::Terminal),
             (Screen::About, Screen::Logs),
             (Screen::Specs, Screen::License),
             (Screen::Specs, Screen::FontLicense),

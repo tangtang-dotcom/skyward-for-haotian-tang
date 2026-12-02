@@ -2,6 +2,7 @@
 //! into the current slot.
 
 use super::*;
+use crate::texts;
 
 /// What the phone and Magisk's APK say before anything is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,9 +72,9 @@ mod tests {
         let mut app = App::new(Screen::Magisk, W, H, PPD);
         app.set_magisk(Ok(status()));
         app.state.data = Data::Open;
-        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![Effect::InstallMagisk]);
+        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![Effect::Haptic, Effect::InstallMagisk]);
         assert!(app.state.magisk_job.is_some());
-        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![]);
+        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![Effect::Haptic]);
     }
 
     #[test]
@@ -83,7 +84,7 @@ mod tests {
         status.unlocked = false;
         app.set_magisk(Ok(status));
         app.state.data = Data::Open;
-        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![]);
+        assert_eq!(app.confirmed(Confirm::Magisk, 0), vec![Effect::Haptic]);
         assert!(app.state.magisk_job.is_none());
     }
 }

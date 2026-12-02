@@ -5,9 +5,6 @@
 //! 里没有浏览器那一块，所以只剩安装、安装脚本的尾巴
 //! （`State::script_output`）和系统下载三样。
 
-// 从 s17 原样搬来，测试里 State::default() 后逐字段赋值属纯风格 lint，放过。
-#![allow(clippy::field_reassign_with_default)]
-
 use crate::app::{Action, Frame, Install, Screen, State};
 use crate::color::Rgba;
 use crate::icons::Icon;
@@ -33,12 +30,12 @@ fn installing(l: crate::lang::Lang, s: &State) -> &'static str {
     match &s.install {
         Install::Idle => "",
         Install::Finished { outcome, .. } => match outcome {
-            skyward_install::Outcome::Failed(_) => l.among("上一次没有装完", "上一次沒有裝完", "The last install did not finish"),
-            _ => l.among("上一次已经装完", "上一次已經裝完", "The last install finished"),
+            skyward_install::Outcome::Failed(_) => l.pick(["上一次没有装完", "上一次沒有裝完", "The last install did not finish"]),
+            _ => l.pick(["上一次已经装完", "上一次已經裝完", "The last install finished"]),
         },
-        Install::Wiped(Err(_)) => l.among("擦除没有做完", "抹除沒有做完", "The erase did not finish"),
-        Install::Wiped(Ok(())) => l.among("擦除已结束", "抹除已結束", "The erase finished"),
-        _ => l.among("正在进行", "正在進行", "Under way"),
+        Install::Wiped(Err(_)) => l.pick(["擦除没有做完", "抹除沒有做完", "The erase did not finish"]),
+        Install::Wiped(Ok(())) => l.pick(["擦除已结束", "抹除已結束", "The erase finished"]),
+        _ => l.pick(["正在进行", "正在進行", "Under way"]),
     }
 }
 
@@ -47,7 +44,7 @@ fn tasks(s: &State, l: crate::lang::Lang) -> Vec<Task> {
     let mut out = Vec::new();
     if !matches!(s.install, Install::Idle) {
         out.push(Task {
-            label: l.among("安装进度", "安裝進度", "Install progress"),
+            label: l.pick(["安装进度", "安裝進度", "Install progress"]),
             sub: Some(installing(l, s).to_string()),
             action: Action::Open(Screen::Installing),
             color: GREEN,
@@ -57,7 +54,7 @@ fn tasks(s: &State, l: crate::lang::Lang) -> Vec<Task> {
     // 装了 zip 里的安装脚本才有一行：脚本说的话就留在安装页上。
     if !s.script_output.is_empty() {
         out.push(Task {
-            label: l.among("安装脚本", "安裝腳本", "Install script"),
+            label: l.pick(["安装脚本", "安裝腳本", "Install script"]),
             sub: Some(s.script_output.last().cloned().unwrap_or_default()),
             action: Action::Open(Screen::Installing),
             color: SLATE,
@@ -65,7 +62,7 @@ fn tasks(s: &State, l: crate::lang::Lang) -> Vec<Task> {
         });
     }
     out.push(Task {
-        label: l.among("系统下载", "系統下載", "System download"),
+        label: l.pick(["系统下载", "系統下載", "System download"]),
         sub: None,
         action: Action::Open(Screen::Update),
         color: BLUE,
@@ -96,13 +93,13 @@ pub fn tasks_page(cx: &Ctx) -> Frame {
         t,
         f,
         list.bottom + t.m.card_gap,
-        l.among(
+        l.pick([
             "任务在各自的页上继续：这里只是给它们一个入口。",
             "工作會在各自的頁上繼續：這裡只是給它們一個入口。",
             "Each task carries on in its own page; this page only leads to them.",
-        ),
+        ]),
     );
-    Frame::new(t, pages::fit(c, t, y), out, l.among("任务", "工作", "Tasks"), top)
+    Frame::new(t, pages::fit(c, t, y), out, l.pick(["任务", "工作", "Tasks"]), top)
 }
 
 fn rows_hits(rects: &[crate::geom::Rect], items: &[Task]) -> Vec<crate::app::Hit> {
