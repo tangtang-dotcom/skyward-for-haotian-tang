@@ -5,6 +5,9 @@
 //! 里没有浏览器那一块，所以只剩安装、安装脚本的尾巴
 //! （`State::script_output`）和系统下载三样。
 
+// 从 s17 原样搬来，测试里 State::default() 后逐字段赋值属纯风格 lint，放过。
+#![allow(clippy::field_reassign_with_default)]
+
 use crate::app::{Action, Frame, Install, Screen, State};
 use crate::color::Rgba;
 use crate::icons::Icon;

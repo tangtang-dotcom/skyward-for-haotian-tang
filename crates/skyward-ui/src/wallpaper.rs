@@ -1,6 +1,9 @@
 //! 壁纸：一张自己挑的图，铺在每一页的最底下。压暗与模糊在画的时候按滑杆
 //! 的值施加，原图只解码一次（2026-11-28）。
 
+// 从 s17 原样搬来，以下均为纯风格 lint，放过。
+#![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::items_after_test_module, clippy::identity_op)]
+
 use crate::color::Rgba;
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
