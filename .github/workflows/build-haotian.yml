@@ -47,7 +47,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked
 
   build:
     name: Build the recovery

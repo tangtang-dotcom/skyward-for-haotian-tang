@@ -94,6 +94,7 @@ mod tests {
             version: "0.1.4".into(),
             newer,
             notes: Vec::new(),
+            via: None,
             build: Some(Build {
                 name: "skyward-v0.1.4-ishtar-OS3.0.308.0.WMACNXM.zip".into(),
                 url: "https://api.github.com/repos/kirklin/skyward/releases/assets/719751598".into(),
