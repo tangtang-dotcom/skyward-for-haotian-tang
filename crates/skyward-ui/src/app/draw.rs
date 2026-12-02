@@ -1103,10 +1103,11 @@ impl App {
                 let from = offset as i32 + first as i32;
                 out.put_rows(&frame.canvas, from, from + (last - first) as i32, first as i32);
             }
-            out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
-            out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, frame.bg);
+            let bed = if self.state.wallpaper_paper.is_some() { frame.bg.with_alpha(0) } else { frame.bg };
+            out.fill_rect(0.0, 0.0, out.w as f32, first as f32, bed);
+            out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, bed);
             let below = list_end.max(last as f32);
-            out.fill_rect(0.0, below, out.w as f32, h - below, frame.bg);
+            out.fill_rect(0.0, below, out.w as f32, h - below, bed);
             if let Some(rows) = &frame.rows {
                 // A long list's rows on screen, each drawn when it first
                 // shows. Those more than half a screen away are let go, and
@@ -1127,7 +1128,7 @@ impl App {
                             self.drawn.len() - 1
                         }
                     };
-                    out.put(&self.drawn[k].1, (rows.edges[i] - offset) as i32);
+                    out.lay(&self.drawn[k].1, 0, (rows.edges[i] - offset) as i32, 1.0);
                 }
             } else {
                 // Off a long list, its rows' canvases are not kept.

@@ -3244,9 +3244,9 @@ impl Pages<'_> {
                     let mut fx = self.app.touch(t, &self.fonts, at);
                     // 触摸震动：抬手（点按/结束滑动）都补一下马达；Move 不震，避免拖动时连震。
                     // 返回手势自身已带 Haptic，这里 any() 去重，不会震两下。
-                    let released = matches!(t, skyward_ui::app::Touch::Up);
+                    let pressed = matches!(t, skyward_ui::app::Touch::Down(..));
                     if self.app.state.vibrate
-                        && (released || !fx.is_empty())
+                        && (pressed || !fx.is_empty())
                         && !fx.iter().any(|e| matches!(e, Effect::Haptic))
                     {
                         fx.insert(0, Effect::Haptic);

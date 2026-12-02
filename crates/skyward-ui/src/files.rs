@@ -241,16 +241,16 @@ pub fn rows(t: &Theme, f: &Fonts, entries: &[FileRow], action: fn(usize) -> Acti
 /// `now` in `zone`, and a chevron for what opens as a folder.
 #[allow(clippy::too_many_arguments)]
 pub fn row(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, e: &FileRow, now: i64, zone: &TimeZone) {
-    row_marked(c, t, f, l, e, now, zone, false);
+    row_marked(c, t, f, l, e, now, zone, false, false);
 }
 
 /// Entry `e`'s row, with a tick at its right when the file manager is choosing
 /// entries and this one is chosen: the tick takes the chevron's place, and a
 /// folder's too.
-pub fn row_marked(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, e: &FileRow, now: i64, zone: &TimeZone, chosen: bool) {
+pub fn row_marked(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, e: &FileRow, now: i64, zone: &TimeZone, chosen: bool, wall: bool) {
     let m = &t.m;
     let p = palette(t);
-    c.clear(p.page);
+    c.clear(if wall { p.page.with_alpha(0) } else { p.page });
     let cy = c.h as f32 / 2.0;
     let size = m.dp(ICON_DP);
     let folder = matches!(e.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. });
