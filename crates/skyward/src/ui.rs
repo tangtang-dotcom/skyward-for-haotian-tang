@@ -3230,7 +3230,14 @@ impl Pages<'_> {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
                     answer(asked, self.fastboot)
                 }
-                Incoming::Input(Event::Touch(t, at)) => self.app.touch(t, &self.fonts, at),
+                Incoming::Input(Event::Touch(t, at)) => {
+                    let mut fx = self.app.touch(t, &self.fonts, at);
+                    // 触摸震动：任何一次真正产生效果的触摸都补一下马达（页面测试不到 ws 层）。
+                    if self.app.state.vibrate && !fx.is_empty() && !fx.iter().any(|e| matches!(e, Effect::Haptic)) {
+                        fx.insert(0, Effect::Haptic);
+                    }
+                    fx
+                }
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
                 Incoming::Input(Event::Key(k, false)) => self.app.key_up(k, now),
             };
