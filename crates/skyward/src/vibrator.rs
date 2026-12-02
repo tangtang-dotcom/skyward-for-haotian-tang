@@ -49,25 +49,26 @@ impl Vibrator {
     /// Ask the service to play a predefined effect, at the strength the
     /// motor's own calibration gives it.
     fn perform(&self, effect: i32) -> Result<()> {
-        let handle = match service::find(&self.binder, NAME)? {
-            Some(handle) => handle,
-            None => {
-                if !SAID_MISSING.swap(true, Ordering::Relaxed) {
-                    let _ = skyward_sys::kmsg(
-                        "vibrator: android.hardware.vibrator.IVibrator/vibratorfeature is not registered; the motor's own click plays instead",
-                    );
-                }
-                anyhow::bail!("the vibrator service is not registered");
-            }
-        };
-        let mut parcel = Parcel::call(INTERFACE);
-        parcel.i32(effect);
-        parcel.no_object(); // a click wants no callback
-        let reply = handle.transact(PERFORM, &parcel).context("ask the vibrator to perform")?;
-        let mut read = reply.read();
-        status::ok(&mut read).context("the vibrator refused the effect")?;
-        let _ = read.i32(); // the effect's result
-        Ok(())
+        let outcome = (|| -> Result<()> {
+            let handle = match service::find(&self.binder, NAME)? {
+                Some(handle) => handle,
+                None => anyhow::bail!("the vibrator service ({NAME}) is not registered"),
+            };
+            let mut parcel = Parcel::call(INTERFACE);
+            parcel.i32(effect);
+            parcel.no_object(); // a click wants no callback
+            let reply = handle.transact(PERFORM, &parcel).context("ask the vibrator to perform")?;
+            let mut read = reply.read();
+            status::ok(&mut read).context("the vibrator refused the effect")?;
+            let _ = read.i32(); // the effect's result
+            Ok(())
+        })();
+        if let Err(e) = &outcome
+            && !SAID_MISSING.swap(true, Ordering::Relaxed)
+        {
+            let _ = skyward_sys::kmsg(&format!("vibrator: HAL call failed, the motor's own click plays instead: {e:#}"));
+        }
+        outcome
     }
 
     /// One click of the motor, the system's tuned click.

@@ -6069,29 +6069,26 @@ fn sort_page(cx: &Ctx) -> Frame {
         (l.pick(["升序 ↑", "升序 ↑", "Up ↑"]), false),
         (l.pick(["降序 ↓", "降序 ↓", "Down ↓"]), true),
     ];
-    let mut rows: Vec<Row> = Vec::new();
-    for (label, key) in keys {
-        rows.push(Row::new(label).trail(Trail::Check(s.sort == key)));
-    }
-    for (label, desc) in sides {
-        rows.push(Row::new(label).trail(Trail::Check(s.sort_desc == desc)));
-    }
+    // 分两张卡片：排序方式（键）/ 排序方向（升降序），像主页那样分节。
+    let sort_rows: Vec<Row> = keys.iter().map(|(label, key)| Row::new(*label).trail(Trail::Check(s.sort == *key))).collect();
+    let side_rows: Vec<Row> = sides.iter().map(|(label, desc)| Row::new(*label).trail(Trail::Check(s.sort_desc == *desc))).collect();
     let done = l.pick(texts::common::DONE);
-    // 整页面板：内容从 content_top 起（标题栏在它上面）；用 56dp 会把行画到标题/状态栏底下而错位。
     let top = m.content_top;
-    let h = top + m.dp(56.0) * rows.len() as f32 + m.dp(96.0);
+    let h = top + m.dp(56.0) * (sort_rows.len() + side_rows.len()) as f32 + m.dp(160.0);
     let mut c = Canvas::new(m.w, h.ceil() as u32);
     c.clear(files::page(t));
     let mut out = Vec::new();
-    let block = widgets::list(&mut c, t, f, top, &rows);
+    let y1 = widgets::section(&mut c, t, f, top, l.pick(["排序方式", "排序方式", "Sort by"]));
+    let block = widgets::list(&mut c, t, f, y1, &sort_rows);
     for (k, rect) in block.rows.iter().enumerate() {
-        let action = match keys.get(k) {
-            Some((_, key)) => Action::SortTo(*key),
-            None => Action::SortDesc(sides[k - keys.len()].1),
-        };
-        out.push(Hit { rect: *rect, action });
+        out.push(Hit { rect: *rect, action: Action::SortTo(keys[k].1) });
     }
-    let y = block.bottom + m.dp(20.0);
+    let y2 = widgets::section(&mut c, t, f, block.bottom, l.pick(["排序方向", "排序方向", "Direction"]));
+    let block2 = widgets::list(&mut c, t, f, y2, &side_rows);
+    for (k, rect) in block2.rows.iter().enumerate() {
+        out.push(Hit { rect: *rect, action: Action::SortDesc(sides[k].1) });
+    }
+    let y = block2.bottom + m.dp(20.0);
     let px = m.dp(17.0);
     let h_row = m.dp(44.0);
     let w = c.text_width(&f.value, done, px) + m.dp(56.0);

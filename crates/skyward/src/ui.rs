@@ -1705,6 +1705,9 @@ impl<'a> Pages<'a> {
         // so the recovery would sit on the home page with the phone's storage
         // shut until someone went to the decrypt page, which is the one thing
         // the switch exists to spare them. So the open is begun here.
+        if pages.app.state.remember && pages.app.state.remembered.is_none() {
+            pages.app.state.remembered = crate::remembered::load();
+        }
         if pages.app.state.remembered.is_some() && !skyward_block::mount::is_mount_point(Path::new(skyward_crypto::data::MOUNT))? {
             let _ = skyward_sys::kmsg("a kept credential is here, so the data partition is opened at this start");
             pages.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
@@ -3069,7 +3072,7 @@ impl Pages<'_> {
                 // The owner's files are still shut and a credential was kept
                 // for them: try it without asking, which is the whole point of
                 // the switch.
-                let owner_shut = self.closed.iter().any(|c| c.user == 0 && !c.made_up);
+                let owner_shut = self.closed.iter().any(|c| c.user == 0);
                 let kept_code = if self.app.state.remember && owner_shut { self.app.state.remembered.clone() } else { None };
                 if let Some(code) = kept_code {
                     skyward_sys::kmsg("the kept credential is being tried on the data partition")?;
