@@ -57,6 +57,7 @@ vt100 = "0.18.1"
 [build-dependencies]
 # The texts of each language are read from its file in `locales`, held to
 # the others', and written out as code.
+cc = "1.8.0"
 icu_locale_core = { version = "2.4.0", features = ["alloc"] }
 icu_plurals = "2.4.0"
 proc-macro2 = "1.0.107"

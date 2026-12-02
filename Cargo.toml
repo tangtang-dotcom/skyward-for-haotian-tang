@@ -4,6 +4,7 @@ resolver = "3"
 # 避免其自带（缺 use 的）doctest 与 clippy 在 cargo test/clippy --workspace 时拖垮 CI。
 exclude = ["vendor/qrcodegen"]
 members = [
+    "crates/_vbmeta_check",
     "crates/skyward",
     "crates/skyward-config",
     "crates/skyward-binder",

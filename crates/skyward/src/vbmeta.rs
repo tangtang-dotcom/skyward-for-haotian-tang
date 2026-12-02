@@ -39,15 +39,11 @@ pub fn keep(place: Place, lang: Lang) -> String {
         Ok(path) => {
             let _ = skyward_sys::kmsg(&format!("the slot's vbmeta is kept at {}", path.display()));
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            format!("{} {name}", lang.pick([
-                "已备份当前 vbmeta：",
-                "已備份目前 vbmeta：",
-                "This slot's vbmeta is kept:",
-            ]))
+            format!("{} {name}", lang.among("已备份当前 vbmeta：", "已備份目前 vbmeta：", "This slot's vbmeta is kept:"))
         }
         Err(e) => {
             let _ = skyward_sys::kmsg(&format!("the slot's vbmeta is not kept: {e:#}"));
-            format!("{}: {e}", lang.pick(["备份失败", "備份失敗", "The copy was not kept"]))
+            format!("{}: {e}", lang.among("备份失败", "備份失敗", "The copy was not kept"))
         }
     }
 }
@@ -60,11 +56,11 @@ pub fn write_back(place: Place, name: &str, lang: Lang) -> String {
     match skyward_install::commands::avbctl::write_back(&path) {
         Ok(index) => {
             let _ = skyward_sys::kmsg(&format!("vbmeta written back from {} at index {index}", path.display()));
-            lang.pick([
+            lang.among(
                 "已写回并校验，重启后生效。",
                 "已寫回並驗證，重新啟動後生效。",
                 "Written back and verified; effective after the next start.",
-            ])
+            )
             .to_string()
         }
         Err(e) => {

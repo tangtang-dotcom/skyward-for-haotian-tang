@@ -66,7 +66,7 @@ pub(crate) fn png_pixels(bytes: &[u8], path: &Path) -> Result<(Vec<u8>, u32, u32
 
 /// A JPEG's pixels, as three channels.
 pub(crate) fn jpeg_pixels(bytes: &[u8], path: &Path) -> Result<(Vec<u8>, u32, u32, usize)> {
-    let mut decoder = zune_jpeg::JpegDecoder::new(bytes);
+    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
     // The decoder's own errors are not std ones, so they are said as they come.
     decoder.decode_headers().map_err(|e| anyhow!("read {}: {e:?}", path.display()))?;
     let (w, h) = decoder.dimensions().ok_or_else(|| anyhow!("{} is a picture of no size", path.display()))?;
