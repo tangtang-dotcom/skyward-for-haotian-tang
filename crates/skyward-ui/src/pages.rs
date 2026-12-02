@@ -75,6 +75,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Install => install(cx),
         Screen::Choose(place) => choose(cx, place),
         Screen::Installing => installing(cx),
+        Screen::Tasks => crate::tools::tasks_page(cx),
         Screen::About => about(cx),
         Screen::Specs => specs(cx),
         Screen::ScreenOff => screen_off(cx),
@@ -224,7 +225,7 @@ fn page(cx: &Ctx) -> Canvas {
 }
 
 /// A canvas tall enough for a scrolling page; [`fit`] trims it to the content.
-fn long_page(cx: &Ctx) -> Canvas {
+pub(crate) fn long_page(cx: &Ctx) -> Canvas {
     sheet(cx, cx.t.m.h * 3, cx.t.pal.bg)
 }
 
@@ -242,7 +243,7 @@ fn fitted(t: &Theme, bottom: f32) -> u32 {
 
 /// Trim a long page to its content plus the bottom margin, and never shorter
 /// than one screen.
-fn fit(c: Canvas, t: &Theme, bottom: f32) -> Canvas {
+pub(crate) fn fit(c: Canvas, t: &Theme, bottom: f32) -> Canvas {
     c.crop_height(fitted(t, bottom))
 }
 
@@ -2568,6 +2569,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.among("分区管理", "分割區管理", "Partitions")).icon(PURPLE, Icon::Layers),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
+        Row::new(l.among("任务", "工作", "Tasks")).icon(SLATE, Icon::More),
     ]);
     let out = hits(&tools.rows, &[
         Action::Open(Screen::Files),
@@ -2577,6 +2579,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Partitions),
         Action::Open(Screen::Logs),
         Action::Open(Screen::Update),
+        Action::Open(Screen::Tasks),
     ]);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
 }

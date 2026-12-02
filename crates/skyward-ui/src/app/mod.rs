@@ -116,6 +116,8 @@ pub enum Screen {
     /// Installing a package, which the computer sends with `adb sideload`
     /// or which is a file chosen in a place, and how it went.
     Installing,
+    /// 手上在做的事一页看全：正在装什么、脚本说到哪、系统下载。
+    Tasks,
     About,
     Specs,
     /// How long the screen stays on with nothing touched.
