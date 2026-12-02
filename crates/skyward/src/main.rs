@@ -674,6 +674,37 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         Ok(copied) => skyward_sys::kmsg(&format!("{copied} libraries of the installed system are in place for its services"))?,
         Err(e) => skyward_sys::kmsg(&format!("the installed system's libraries are not in place: {e:#}"))?,
     }
+    // The phone's own vibrator HAL reads its configuration from properties
+    // (ro.odm.mm.vibrator.* and the sys.haptic.* effect table) that the
+    // installed system carries in /odm/etc/build.prop, which the recovery's
+    // property service has not loaded. Set them before its service starts,
+    // so a click is the tuned waveform rather than a bare sine. Errors are
+    // left alone (a read-only property init already set the same stays).
+    if cfg.haptics.is_some() {
+        for file in ["/odm/etc/build.prop", "/vendor/etc/build.prop"] {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let Some((key, value)) = line.split_once('=') else {
+                        continue;
+                    };
+                    let key = key.trim();
+                    if key.starts_with("sys.haptic.")
+                        || key.starts_with("ro.odm.mm.vibrator.")
+                        || key.starts_with("ro.vendor.audio.A2H.")
+                        || key == "persist.vendor.audio.vibrator.miui_sys_path"
+                    {
+                        let _ = skyward_sys::set_prop(key, value.trim());
+                    }
+                }
+            }
+        }
+        let _ = skyward_sys::set_prop("vendor.haptic.calibrate.done", "1");
+        let _ = std::fs::create_dir_all("/mnt/vendor/persist/haptics");
+    }
     services::start(&services, libraries.as_deref())?;
     let steps = found.context("make out from the phone's partitions how its keys are used")?;
     for line in keys::describe(&steps) {

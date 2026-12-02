@@ -231,8 +231,8 @@ groups = ["root"]
 [[service]]
 path = "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service"
 libraries = ["/system/lib64", "/vendor/lib64", "/odm/lib64"]
-user = "root"
-groups = ["root"]
+user = "system"
+groups = ["system", "input", "audio"]
 
 # WLAN: the peach node in the device tree, driven by qca_cld3_peach_v2, the
 # one of the two Peach drivers this build loads. The driver asks the cnss
