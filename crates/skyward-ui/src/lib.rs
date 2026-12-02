@@ -1,5 +1,6 @@
 pub mod aod;
 pub mod app;
+pub mod avatar;
 pub mod canvas;
 pub mod charge;
 pub mod color;
@@ -28,6 +29,7 @@ pub mod term;
 pub(crate) mod texts;
 pub mod theme;
 pub mod tools;
+pub mod wallpaper;
 pub mod widgets;
 
 pub use app::App;
