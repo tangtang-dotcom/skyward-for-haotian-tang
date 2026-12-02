@@ -1347,7 +1347,8 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
     let bottom = match keys {
         Keys::Letters => {
             let top = m.h as f32 - widgets::keyboard_height(t);
-            let caps = widgets::keyboard(&mut c, t, f, l, top, s.layer, s.key_held(), l.pick(texts::page::DECRYPT));
+            out.extend(crate::ime::bar(&mut c, t, f, &s.ime, text_floor(t)));
+            let caps = widgets::keyboard(&mut c, t, f, l, top, s.layer, s.key_held(), l.pick(texts::page::DECRYPT), s.ime.enabled);
             if !checking {
                 out.extend(caps.into_iter().map(|(rect, cap)| Hit { rect, action: Action::Type(cap) }));
             }
@@ -2132,7 +2133,8 @@ pub fn wipe(cx: &Ctx) -> Frame {
 /// is, and its keys as touch targets.
 fn keyboard_hits(c: &mut Canvas, t: &Theme, f: &Fonts, s: &State, enter: &str, out: &mut Vec<Hit>) -> f32 {
     let top = t.m.h as f32 - widgets::keyboard_height(t);
-    let keys = widgets::keyboard(c, t, f, s.lang, top, s.layer, s.key_held(), enter);
+    out.extend(crate::ime::bar(c, t, f, &s.ime, text_floor(t)));
+    let keys = widgets::keyboard(c, t, f, s.lang, top, s.layer, s.key_held(), enter, s.ime.enabled);
     out.extend(keys.into_iter().map(|(rect, cap)| Hit { rect, action: Action::Type(cap) }));
     top
 }
@@ -2150,7 +2152,7 @@ pub fn search(cx: &Ctx) -> Frame {
     widgets::cancel_button(&mut c, t, cancel);
     out.push(Hit { rect: cancel, action: Action::CloseSearch });
     let top = field.field.y + field.field.h + m.dp(12.0);
-    let kb_top = m.h as f32 - widgets::keyboard_height(t);
+    let kb_edge = text_floor(t);
     if s.search.trim().is_empty() {
         widgets::footnote(&mut c, t, f, top, l.pick(texts::search::HOW));
     } else {
@@ -2162,7 +2164,7 @@ pub fn search(cx: &Ctx) -> Frame {
             let rows: Vec<Row> = found.iter().map(|e| Row::new(l.pick(e.title)).subtitle(l.pick(e.place))).collect();
             let list = widgets::list(&mut c, t, f, top, &rows);
             // The keyboard covers what does not fit above it.
-            let shown = list.rows.iter().zip(&found).filter(|(r, _)| r.y + r.h <= kb_top);
+            let shown = list.rows.iter().zip(&found).filter(|(r, _)| r.y + r.h <= kb_edge);
             out.extend(shown.map(|(&rect, e)| Hit { rect, action: Action::Open(e.screen) }));
         }
     }
@@ -3402,7 +3404,7 @@ pub fn fetch(cx: &Ctx) -> Frame {
     let mut c = long_page(cx);
     let mut out = Vec::new();
     let wide = m.w as f32 - m.margin * 2.0;
-    let floor = t.m.h as f32 - widgets::keyboard_height(t) - m.dp(10.0);
+    let floor = text_floor(t) - m.dp(10.0);
     let top = m.content_top - m.dp(66.0);
     let hint = l.among("粘贴或输入完整网址", "貼上或輸入完整網址", "Type or paste a full address");
     let field = widgets::search_field(&mut c, t, f, m.margin, wide, top + m.dp(24.0), &s.fetch_url, hint);
@@ -4556,7 +4558,7 @@ pub fn root(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::magisk::TITLE))
             .icon(PURPLE, Icon::Systems)
             .trail(Trail::Value(&magisk)),
-        Row::new(l.pick(texts::modules::TITLE)).icon(GREEN, Icon::Layers),
+        Row::new(l.among("模块管理", "模組管理", "Modules")).icon(GREEN, Icon::Layers),
     ];
     let opens = [
         Action::Open(Screen::KernelSu),
@@ -4981,6 +4983,16 @@ fn auto_root_saying(s: &State, l: Lang) -> String {
         AutoRoot::KernelSu => l.pick(texts::kernel_su::TITLE).to_owned(),
         AutoRoot::Magisk => l.pick(texts::magisk::TITLE).to_owned(),
     }
+}
+
+/// 键盘的顶边（它在页面上的 y）。
+fn kb_top(t: &Theme) -> f32 {
+    t.m.h as f32 - widgets::keyboard_height(t)
+}
+
+/// 页面内容能用到的底边：键盘顶边再减去候选栏的高度。
+fn text_floor(t: &Theme) -> f32 {
+    kb_top(t) - crate::ime::height(t)
 }
 
 #[cfg(test)]

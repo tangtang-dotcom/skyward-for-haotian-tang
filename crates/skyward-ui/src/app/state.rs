@@ -249,6 +249,8 @@ pub struct State {
     pub search: String,
     /// The on-screen keyboard's layer.
     pub layer: Layer,
+    /// 拼音输入：拼写、候选、翻页与中/EN 开关。
+    pub ime: crate::pinyin::Composition,
     /// The key of the on-screen keyboard, or the choice of a list open over
     /// the page, a finger holds down.
     pub held: Option<Action>,
@@ -510,6 +512,7 @@ impl Default for State {
             code: String::new(),
             search: String::new(),
             layer: Layer::Letters,
+            ime: crate::pinyin::Composition::default(),
             held: None,
             files: Folder::new("/"),
             storage: Folder::new(""),

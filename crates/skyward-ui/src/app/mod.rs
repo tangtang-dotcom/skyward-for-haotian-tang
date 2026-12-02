@@ -47,6 +47,7 @@ mod filesystem;
 mod frame;
 mod input;
 mod install;
+mod ime;
 mod kernel_su;
 mod keys;
 mod manager;
@@ -374,6 +375,12 @@ pub enum Action {
     SystemSize(usize),
     /// A key of the on-screen keyboard.
     Type(Cap),
+    /// 拼音候选栏：中/EN 开关。
+    ImeToggle,
+    /// 拼音候选栏：点选第 n 个候选。
+    ImePick(usize),
+    /// 拼音候选栏：翻到下一页（true）或上一页（false）。
+    ImePage(bool),
     /// A key of the row above the keyboard, the terminal's or the editor's.
     TermKey(TermKey),
     /// Empty the search field.

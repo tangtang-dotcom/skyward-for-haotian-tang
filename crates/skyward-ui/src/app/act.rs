@@ -8,6 +8,10 @@ impl App {
     /// Carry out a tapped control.
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
+        // 拼音条自己的三格：中/EN、候选字、翻页。
+        if matches!(action, Action::ImeToggle | Action::ImePick(_) | Action::ImePage(_)) {
+            return self.ime_action(action);
+        }
         match action {
             Action::Open(s) => {
                 if s == Screen::Serve {
@@ -445,6 +449,8 @@ impl App {
                 self.state.next_slot = Some(slot);
                 self.refresh();
             }
+            // 拼音条先吃掉按键：字母进拼写、空格回车落字，返回 true 就不往下走。
+            Action::Type(cap) if self.ime_key(cap) => return Vec::new(),
             Action::Type(cap) if self.screen() == Screen::Terminal => return self.term_typed(cap),
             Action::Type(cap) if self.screen() == Screen::Editor => self.edit_typed(cap),
             Action::Type(cap) => return self.type_key(cap, now),
@@ -881,13 +887,15 @@ impl App {
                     self.refresh();
                 }
             }
+            // act() 开头已把 Ime* 派发给 ime_action，这里只为穷尽。
+            Action::ImeToggle | Action::ImePick(_) | Action::ImePage(_) => {}
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
     }
 
     /// The text the keyboard types into on this page.
-    fn typing(&mut self) -> &mut String {
+    pub(super) fn typing(&mut self) -> &mut String {
         match self.screen() {
             Screen::Search => &mut self.state.search,
             Screen::Fetch => &mut self.state.fetch_url,
