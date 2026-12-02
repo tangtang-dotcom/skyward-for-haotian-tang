@@ -3403,7 +3403,10 @@ pub fn sort_page(cx: &Ctx) -> Frame {
     rows.push(Row::new(l.pick(texts::common::DONE)).trail(Trail::None));
     actions.push(Action::SortPanel(false));
     let title: &'static str = l.among("排序", "排序", "Sort");
-    let top = t.m.dp(56.0);
+    // 这一页和别的页面一样带头部（title_top=117.7、content_top=167.7）；
+    // 排序面板必须从 content_top 起，否则整排按钮会钻到标题/状态栏底下（错位）。
+    // （s17 里写 56.0，是那边该面板整屏无标题栏；haotian 每屏保留头部，不能照抄。）
+    let top = t.m.content_top;
     let bg = files::page(t);
     let mut c = sheet(cx, t.m.h, bg);
     let block = widgets::list(&mut c, t, f, top, &rows);
