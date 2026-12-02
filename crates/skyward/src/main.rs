@@ -73,8 +73,6 @@ mod vbmeta;
 mod wipe;
 #[cfg(target_os = "android")]
 mod wlan;
-#[cfg(target_os = "android")]
-mod wlanmem;
 
 #[derive(Parser)]
 #[command(name = "skyward", version, about = "Skyward recovery")]
@@ -653,15 +651,6 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         registering.push(skyward_omapi::SERVICE.to_string());
     }
     registering.extend(cfg.wlan.iter().map(|w| w.service.clone()));
-    // 记住的几张网：开机把这本名单读一遍，日志里说清有几张、两个开关怎么开，
-    // 随后页面与自动连接都按它来。
-    let kept = crate::wlanmem::read();
-    skyward_sys::kmsg(&format!(
-        "{} WLANs are kept; the radio opens at start: {}, passwords are kept: {}",
-        kept.networks.len(),
-        kept.auto,
-        kept.keep
-    ))?;
     // A program may register more than the recovery waits for, as the
     // WLAN's supplicant registers its maker's own service beside
     // Android's, and ends where the directory turns one of them away. So

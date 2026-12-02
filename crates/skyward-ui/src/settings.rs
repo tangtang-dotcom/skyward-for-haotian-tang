@@ -86,6 +86,11 @@ pub struct Settings {
     /// 记住 data 解密口令，跨重启（2026-12-02）。
     #[serde(default)]
     pub remember_password: bool,
+    /// WLAN 自动连接 / 记住密码，跨重启。
+    #[serde(default)]
+    pub wlan_auto: bool,
+    #[serde(default)]
+    pub wlan_keep: bool,
     /// The vibration slider's place, from 0 at its left end to 1.
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
@@ -263,6 +268,8 @@ impl Settings {
             system_time_zone: state.system_zone.as_ref().map(|zone| zone.name.clone()),
             vibrate: state.vibrate,
             remember_password: state.remember_password,
+            wlan_auto: state.wlan_auto,
+            wlan_keep: state.wlan_keep,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             charge_mode: state.charge_mode.name().to_string(),
@@ -391,6 +398,8 @@ icon_color: section.icon_color.map(|(r, g, b)| [r, g, b]),
         }
         state.vibrate = self.vibrate;
         state.remember_password = self.remember_password;
+        state.wlan_auto = self.wlan_auto;
+        state.wlan_keep = self.wlan_keep;
         if (0.0..=1.0).contains(&self.vibration) {
             state.vibration = self.vibration;
         }

@@ -95,6 +95,10 @@ pub enum Command {
     /// networks are not ported yet, so nothing sends this today.
     #[allow(dead_code)]
     Forget { name: String },
+    /// Join a network the phone keeps, by its SSID, with the password it kept.
+    JoinKept { ssid: Vec<u8> },
+    /// Whether the phone joins a kept network by itself at the next start.
+    Auto(bool),
 }
 
 /// What comes to the thread: a command, how asking for an address went,
@@ -193,6 +197,7 @@ impl Worker {
                     tell: Box::new(tell),
                     saved: read_record(),
                     keep: None,
+                    adopt_enabled: true,
                 };
                 s.run(&inbox, &poked);
             })
@@ -362,11 +367,14 @@ struct Station {
     /// out of reach — never keeps anything, which is the whole point of
     /// waiting for the address rather than writing it as it is typed.
     keep: Option<Saved>,
+    /// Whether a kept network is joined by itself at the next start.
+    adopt_enabled: bool,
 }
 
 impl Station {
     fn run(&mut self, inbox: &Receiver<Inbox>, poked: &OwnedFd) {
         let mut told = self.state.clone();
+        (self.tell)(Report::Saved(self.saved.iter().map(Saved::shown).collect()));
         loop {
             let mut fds = vec![libc::pollfd { fd: poked.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
             if let Some(r) = &self.running {
@@ -432,6 +440,21 @@ impl Station {
                 }
                 self.state.joined = Some(joined);
             }
+            Command::JoinKept { ssid } => {
+                let found = self.saved.iter().find(|s| s.ssid == ssid).cloned();
+                if let Some(saved) = found {
+                    self.unaddress();
+                    self.keep = Some(saved.clone());
+                    let mut joined = Joined { ssid: saved.ssid.clone(), name: saved.name.clone(), security: saved.security, stage: Stage::Joining };
+                    if let Err(e) = self.join(&joined, &saved.password) {
+                        let _ = skyward_sys::kmsg(&format!("joining {} failed: {e:#}", joined.name));
+                        joined.stage = Stage::Failed;
+                        self.keep = None;
+                    }
+                    self.state.joined = Some(joined);
+                }
+            }
+            Command::Auto(on) => self.adopt_enabled = on,
             Command::Leave => {
                 self.unaddress();
                 self.keep = None;
@@ -665,6 +688,9 @@ impl Station {
     /// taken up the way a network chosen on the page is, so that an address
     /// is asked for and the page says what is connected.
     fn adopt(&mut self) {
+        if !self.adopt_enabled {
+            return;
+        }
         let Some(r) = &mut self.running else { return };
         r.adopt_at = Instant::now() + POLL;
         if self.state.joined.is_some() || self.saved.is_empty() {
