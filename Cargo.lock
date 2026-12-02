@@ -2406,6 +2406,7 @@ dependencies = [
  "skyward-net",
  "skyward-omapi",
  "skyward-programs",
+ "skyward-root",
  "skyward-sys",
  "skyward-systems",
  "skyward-ui",
@@ -2649,6 +2650,10 @@ dependencies = [
  "skyward-sys",
  "tempfile",
 ]
+
+[[package]]
+name = "skyward-root"
+version = "0.5.1"
 
 [[package]]
 name = "skyward-sys"
