@@ -6060,11 +6060,10 @@ pub fn files(cx: &Ctx) -> Frame {
 fn sort_page(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let m = &t.m;
-    let keys: [(&str, SortKey); 4] = [
+    let keys: [(&str, SortKey); 3] = [
         (l.pick(["名称", "名稱", "Name"]), SortKey::Name),
         (l.pick(["大小", "大小", "Size"]), SortKey::Size),
         (l.pick(["修改时间", "修改時間", "Modified"]), SortKey::Modified),
-        (l.pick(["类型", "類型", "Type"]), SortKey::Type),
     ];
     let sides: [(&str, bool); 2] = [
         (l.pick(["升序 ↑", "升序 ↑", "Up ↑"]), false),

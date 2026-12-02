@@ -267,7 +267,7 @@ impl Settings {
             time_zone: TIME_ZONES[state.time_zone].tz.to_string(),
             system_time_zone: state.system_zone.as_ref().map(|zone| zone.name.clone()),
             vibrate: state.vibrate,
-            remember_password: state.remember_password,
+            remember_password: state.remember,
             wlan_auto: state.wlan_auto,
             wlan_keep: state.wlan_keep,
             vibration: state.vibration,
@@ -397,7 +397,7 @@ icon_color: section.icon_color.map(|(r, g, b)| [r, g, b]),
             state.system_zone = Some(zone);
         }
         state.vibrate = self.vibrate;
-        state.remember_password = self.remember_password;
+        state.remember = self.remember_password;
         state.wlan_auto = self.wlan_auto;
         state.wlan_keep = self.wlan_keep;
         if (0.0..=1.0).contains(&self.vibration) {

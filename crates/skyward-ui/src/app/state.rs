@@ -600,8 +600,6 @@ pub struct State {
     // —— haotian 设备端 UI 状态（s17 骨架无这些，补字段承载 haotian 控制器）——
     /// The credential kept for the screen lock, where one is.
     pub remembered: Option<String>,
-    /// Whether the credential is kept for the starts that follow.
-    pub remember_password: bool,
     /// Whether a two-tap wake is wanted on this phone.
     pub double_tap: bool,
     /// Whether the always-on display is wanted.
@@ -844,7 +842,7 @@ impl Default for State {
             vbmeta_pick: None,
             vbmeta_asking: false,
             held: None,
-            files: Folder::new("/"),
+            files: Folder::new("/sdcard"),
             otg: Folder::new(""),
             asking_remember: false,
             file_on_drive: false,
@@ -880,7 +878,6 @@ impl Default for State {
             wlan: None,
             remember: false,
             remembered: None,
-            remember_password: false,
             double_tap: false,
             always_on: false,
             panel_taps: false,

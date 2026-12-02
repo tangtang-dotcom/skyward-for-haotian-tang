@@ -8,6 +8,7 @@
 //! caller falls back to the motor's own force-feedback click in `haptics`.
 
 use anyhow::{Context, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
 use skyward_binder::driver::Binder;
 use skyward_binder::parcel::Parcel;
 use skyward_binder::service;
@@ -24,6 +25,9 @@ const PERFORM: u32 = 4;
 const EFFECT_CLICK: i32 = 0;
 const EFFECT_TICK: i32 = 2;
 
+/// Said once when the service is asked for and is not there.
+static SAID_MISSING: AtomicBool = AtomicBool::new(false);
+
 /// The phone's own vibrator service, reached over the hardware binder.
 pub struct Vibrator {
     binder: Binder,
@@ -33,13 +37,29 @@ impl Vibrator {
     /// Open the binder the phone's services register with. Fails only when
     /// there is none; the vibrator service itself may still be starting.
     pub fn open() -> Result<Vibrator> {
-        Ok(Vibrator { binder: Binder::open().context("open the binder")? })
+        match Binder::open() {
+            Ok(binder) => Ok(Vibrator { binder }),
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("vibrator: open the binder failed: {e:#}"));
+                Err(e).context("open the binder")
+            }
+        }
     }
 
     /// Ask the service to play a predefined effect, at the strength the
     /// motor's own calibration gives it.
     fn perform(&self, effect: i32) -> Result<()> {
-        let handle = service::find(&self.binder, NAME)?.context("the vibrator service is not registered")?;
+        let handle = match service::find(&self.binder, NAME)? {
+            Some(handle) => handle,
+            None => {
+                if !SAID_MISSING.swap(true, Ordering::Relaxed) {
+                    let _ = skyward_sys::kmsg(
+                        "vibrator: android.hardware.vibrator.IVibrator/vibratorfeature is not registered; the motor's own click plays instead",
+                    );
+                }
+                anyhow::bail!("the vibrator service is not registered");
+            }
+        };
         let mut parcel = Parcel::call(INTERFACE);
         parcel.i32(effect);
         parcel.no_object(); // a click wants no callback

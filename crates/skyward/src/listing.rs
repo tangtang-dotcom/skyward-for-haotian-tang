@@ -23,7 +23,7 @@ impl Listing {
         let worker = Worker::start("listing", move |tell: Teller<Event>| {
             let began = std::time::Instant::now();
             let _ = skyward_sys::kmsg(&format!("listing: reading {}", at.display()));
-            let rows = crate::ui::read_folder_picker(&at).map_err(|e| format!("{e:#}"));
+            let rows = crate::ui::read_folder(&at).map_err(|e| format!("{e:#}"));
             let count = rows.as_ref().map(|r| r.len()).unwrap_or(0);
             let _ = skyward_sys::kmsg(&format!(
                 "listing: {} gave {count} entries in {} ms",

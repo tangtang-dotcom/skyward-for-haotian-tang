@@ -1027,7 +1027,7 @@ fn show_closed(app: &mut App, closed: &[Closed]) -> Result<()> {
 /// links to folders first, then by name ignoring case, each folder with how
 /// many entries it holds. An entry gone by the time it is looked at, as
 /// processes in /proc go, is left out.
-fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
+pub(crate) fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut rows = Vec::new();
     for entry in fs::read_dir(path).with_context(|| format!("read {}", path.display()))? {
@@ -1525,8 +1525,8 @@ impl<'a> Pages<'a> {
         }
         // The credential an earlier start kept, where remembering is on. A
         // phone that turned remembering off, or forgot it, has none.
-        app.state.remembered = if app.state.remember_password { crate::remembered::load() } else { None };
-        if app.state.remember_password && app.state.remembered.is_none() {
+        app.state.remembered = if app.state.remember { crate::remembered::load() } else { None };
+        if app.state.remember && app.state.remembered.is_none() {
             let _ = skyward_sys::kmsg("remembering the decrypt password is on, and no credential is kept");
         }
         let keeper = Keeper::new(&kept);
@@ -3070,7 +3070,7 @@ impl Pages<'_> {
                 // for them: try it without asking, which is the whole point of
                 // the switch.
                 let owner_shut = self.closed.iter().any(|c| c.user == 0 && !c.made_up);
-                let kept_code = if self.app.state.remember_password && owner_shut { self.app.state.remembered.clone() } else { None };
+                let kept_code = if self.app.state.remember && owner_shut { self.app.state.remembered.clone() } else { None };
                 if let Some(code) = kept_code {
                     skyward_sys::kmsg("the kept credential is being tried on the data partition")?;
                     let job = decrypt::Job::Unlock { closed: self.closed.clone(), user: 0, credential: code.clone().into_bytes() };
@@ -3099,7 +3099,7 @@ impl Pages<'_> {
                 // kept.
                 if let Some((user, code)) = self.unlock_typed.take()
                     && user == 0
-                    && self.app.state.remember_password
+                    && self.app.state.remember
                     && self.app.state.remembered.as_deref() != Some(code.as_str())
                 {
                     self.app.state.remembered = Some(code.clone());
