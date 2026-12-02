@@ -91,6 +91,8 @@ const STORAGE_APKS: &str = "Skyward/apks";
 /// which the gallery shows as its screenshots, and where in the recovery
 /// service's own folder a screenshot waits for internal storage to open.
 const SCREENSHOTS: &str = "DCIM/Screenshots";
+/// 录屏的文件放哪儿，和相册的截图并排。
+const RECORDINGS: &str = "DCIM/Screenrecords";
 const HELD_SCREENSHOTS: &str = "/skyward/run/screenshots";
 
 /// The panel backlight under /sys/class/backlight.
@@ -1373,6 +1375,8 @@ struct Pages<'a> {
     plugged: Option<Plugged>,
     seen: Option<String>,
     drive_at: Instant,
+    /// 正在录的那一段；没有录时是 `None`。
+    recorder: Option<skyward_ui::record::Recorder>,
 }
 
 impl<'a> Pages<'a> {
@@ -1612,6 +1616,7 @@ impl<'a> Pages<'a> {
             plugged: None,
             seen: None,
             drive_at: Instant::now(),
+            recorder: None,
         };
         // A kept credential is worth nothing unless the data partition is
         // opened for it: nothing else at a start asks for the owner's files,
@@ -1918,6 +1923,11 @@ impl<'a> Pages<'a> {
             if self.app.take_dirty() || !self.surface.is_on() {
                 let t0 = Instant::now();
                 self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
+                // 录屏：这一帧先交给编码线程，再送去显示 —— 编码慢的时候页面
+                // 不会等它（队列满了就丢这一帧，写线程补上一帧）。
+                if let Some(rec) = &self.recorder {
+                    rec.push(&self.screen);
+                }
                 self.surface.present(&self.screen)?;
                 eprintln!("frame {:?} in {} ms", self.app.screen(), t0.elapsed().as_millis());
                 if let Some(path) = self.dump {
@@ -2928,6 +2938,36 @@ impl Pages<'_> {
 
     /// Do what a page asks for, and give what the pages ask for in answer
     /// to it.
+    /// 开始录一段：在内部存储的 DCIM/Screenrecords 里开个新文件，把画布的大小
+    /// 和用户挑的档位交给编码器，返回录的那一段和它的文件名与规格。
+    fn start_recording(&mut self) -> Result<(skyward_ui::record::Recorder, String, String)> {
+        let (w, h) = self.surface.size();
+        ensure!(w > 0 && h > 0, "the panel has no size");
+        let folder = Path::new(skyward_crypto::data::SDCARD).join(RECORDINGS);
+        let there = folder.ancestors().find(|p| p.exists()).context("the root is always there")?;
+        let ownership = ownership(there)?;
+        skyward_files::make_folders(&folder, ownership)?;
+        let r = &self.app.state.record;
+        let format = if r.format == 0 { skyward_ui::record::Format::Avi } else { skyward_ui::record::Format::Mp4 };
+        let name = skyward_ui::fmt::record_name_in(unix_ms_now()?, self.app.state.zone(), format.ext());
+        let path = folder.join(&name);
+        let file = skyward_files::make_file(&path, ownership)?;
+        let settings = skyward_ui::record::Settings::of((w, h), r.scale, r.quality, r.fps).with_format(format);
+        let rec = skyward_ui::record::Recorder::start(file, path, (w, h), settings)?;
+        let spec = format!(
+            "{}×{} · q{} · {} fps · {}",
+            settings.width,
+            settings.height,
+            settings.quality,
+            settings.fps,
+            match format {
+                skyward_ui::record::Format::Avi => "AVI/MJPEG",
+                skyward_ui::record::Format::Mp4 => "MP4/MJPEG",
+            }
+        );
+        Ok((rec, name, spec))
+    }
+
     fn effect(&mut self, fx: Effect, now: u64) -> Result<Vec<Effect>> {
         let cfg = self.cfg;
         match fx {
@@ -2962,6 +3002,37 @@ impl Pages<'_> {
                 let saved = save_screenshot(&self.screen, storage, self.app.state.zone()).map_err(|e| format!("{e:#}"));
                 eprintln!("screenshot {saved:?} in {} ms", t0.elapsed().as_millis());
                 self.app.screenshot_saved(saved, now);
+            }
+            Effect::RecordStart => match self.start_recording() {
+                Ok((rec, name, spec)) => {
+                    self.recorder = Some(rec);
+                    self.app.record_started(name, spec.clone(), now);
+                    let _ = skyward_sys::kmsg(&format!("record: started, {spec}"));
+                }
+                Err(e) => self.app.record_failed(&format!("{e:#}"), now),
+            },
+            Effect::RecordStop => {
+                if let Some(rec) = self.recorder.take() {
+                    match rec.finish() {
+                        Ok(done) => {
+                            let name = done.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let secs = (done.millis + 500) / 1000;
+                            let _ = skyward_sys::kmsg(&format!(
+                                "record: stopped after {} frames, {} bytes in {}",
+                                done.frames,
+                                done.bytes,
+                                done.path.display()
+                            ));
+                            self.app.record_stopped(&name, secs, now);
+                        }
+                        Err(e) => self.app.record_failed(&format!("{e:#}"), now),
+                    }
+                }
+            }
+            Effect::RecordPause(paused) => {
+                if let Some(rec) = &self.recorder {
+                    rec.set_paused(paused);
+                }
             }
             Effect::Sideload => {
                 if self.may_install(now)? {

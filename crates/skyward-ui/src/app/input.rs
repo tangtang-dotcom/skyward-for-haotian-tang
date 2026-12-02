@@ -256,6 +256,13 @@ impl App {
             self.drag = Drag::Waking;
             return Vec::new();
         }
+        // 录屏的计时胶囊浮在所有页面之上，手指也是它先拿：拖着它走就是挪位置，
+        // 按一下红点就是暂停或接着录。
+        if self.state.record.on
+            && let Some(fx) = self.record_touch(ev, now)
+        {
+            return fx;
+        }
         // A finger on the glass puts the keys' light out, whatever a key
         // held down was doing comes to nothing, and a page sliding comes to
         // rest.
@@ -449,6 +456,7 @@ impl App {
                     self.tracker.add(now, y);
                     self.drag = self.scroll_history(last, y, carry, pitch);
                 }
+                Drag::RecordPill { grab, moved, dot, stop } => self.drag = Drag::RecordPill { grab, moved, dot, stop },
                 Drag::Waking => self.drag = Drag::Waking,
                 Drag::Shade { start, from } => self.drag = Drag::Shade { start, from },
                 Drag::TileDrag(drag) => self.drag = Drag::TileDrag(drag),
@@ -755,6 +763,54 @@ impl App {
             widgets::confirm(&mut fr.canvas, t, f, track.y, label, danger, self.state.confirm);
         }
         self.layer = None;
+    }
+
+    /// 录屏的计时胶囊：拖着它挪位置，点红点暂停或接着录，点右边的方块结束这一段。
+    /// `None` 是这一下不归它。位置按上一帧画出来的那一枚算。
+    fn record_touch(&mut self, ev: Touch, now: u64) -> Option<Vec<Effect>> {
+        let pill = self.record_pill?;
+        let m = self.theme().m;
+        match ev {
+            Touch::Down(x, y) if pill.body.contains(x, y) => {
+                self.drag = Drag::RecordPill {
+                    grab: (x - pill.body.x, y - pill.body.y),
+                    moved: false,
+                    dot: pill.dot.contains(x, y),
+                    stop: pill.stop.contains(x, y),
+                };
+                Some(Vec::new())
+            }
+            Touch::Move(x, y) if matches!(self.drag, Drag::RecordPill { .. }) => {
+                let Drag::RecordPill { grab, moved, dot, stop } = self.drag else { unreachable!() };
+                let (nx, ny) = (x - grab.0, y - grab.1);
+                let far = (nx - pill.body.x).abs() + (ny - pill.body.y).abs() > m.dp(4.0);
+                if self.shade <= 0.0 {
+                    let (w, h) = (m.w as f32, m.h as f32);
+                    self.state.record.pill = Some(((nx.min(w - pill.body.w)).max(0.0), (ny.min(h - pill.body.h)).max(0.0)));
+                }
+                self.drag = Drag::RecordPill { grab, moved: moved || far, dot, stop };
+                self.dirty = true;
+                Some(Vec::new())
+            }
+            Touch::Up if matches!(self.drag, Drag::RecordPill { .. }) => {
+                let Drag::RecordPill { moved, dot, stop, .. } = self.drag else { unreachable!() };
+                self.drag = Drag::Idle;
+                if moved {
+                    return Some(vec![Effect::Haptic]);
+                }
+                // 右边的方块：结束这一段，和录屏页的「停止录制」是同一条路。
+                if stop {
+                    let mut fx = self.record_toggle(now);
+                    fx.push(Effect::Haptic);
+                    return Some(fx);
+                }
+                match dot {
+                    true => Some(self.record_paused(now)),
+                    false => Some(vec![Effect::Haptic]),
+                }
+            }
+            _ => None,
+        }
     }
 }
 

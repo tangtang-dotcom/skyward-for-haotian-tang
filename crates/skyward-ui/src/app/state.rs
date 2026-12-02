@@ -369,6 +369,8 @@ pub struct State {
     pub image_pick: Option<usize>,
     /// What the images page's one slider does.
     pub image_action: ImageAction,
+    /// 录屏：录没录、录了多久、录成多大、停在哪（原 s17 `record`，2026-11-21）。
+    pub record: Record,
 }
 
 impl Default for State {
@@ -485,6 +487,7 @@ impl Default for State {
             image_copies: None,
             image_pick: None,
             image_action: ImageAction::Restore,
+            record: Record::default(),
         }
     }
 }
@@ -579,4 +582,68 @@ impl State {
             _ => true,
         }
     }
+}
+
+/// 录一段：开着没有，录了多久，录成多大，以及计时胶囊停在哪儿。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    /// 这一段开着没有。
+    pub on: bool,
+    /// 这一段开始的时间，毫秒。
+    pub since: u64,
+    /// 写进去的文件，显示用。
+    pub file: String,
+    /// 规格，如 `600×1304 · 30 帧`。
+    pub spec: String,
+    /// 已录多久，形如 `0:42`；由 `tick` 每秒换一次。
+    pub elapsed: String,
+    /// 写进文件的帧数，收尾时由外面报回来。
+    pub frames: u64,
+    /// 分辨率，[`crate::record::SCALES`] 里的第几个。
+    pub scale: usize,
+    /// 画质，[`crate::record::QUALITIES`] 里的第几个。
+    pub quality: usize,
+    /// 帧率，[`crate::record::RATES`] 里的第几个。
+    pub fps: usize,
+    /// 容器：0 是 AVI，1 是 MP4。
+    pub format: usize,
+    /// 计时胶囊摆在哪儿：左上角的 dp 坐标，`None` 是默认的右上角。
+    pub pill: Option<(f32, f32)>,
+    /// 按了暂停，这一段停在那儿。
+    pub paused: bool,
+    /// 停下的时刻，毫秒。
+    pub paused_at: u64,
+    /// 这一段一共停了多久，毫秒：已录时长要把它减掉。
+    pub held: u64,
+}
+
+impl Default for Record {
+    /// 一上来是标准档：面板的一半、中等画质、30 帧 —— 编码有富余，画面真在动。
+    fn default() -> Self {
+        Record {
+            on: false,
+            since: 0,
+            file: String::new(),
+            spec: String::new(),
+            elapsed: String::new(),
+            frames: 0,
+            scale: crate::record::DEFAULT_SCALE,
+            quality: crate::record::DEFAULT_QUALITY,
+            fps: crate::record::DEFAULT_FPS,
+            format: 0,
+            pill: None,
+            paused: false,
+            paused_at: 0,
+            held: 0,
+        }
+    }
+}
+
+/// 录屏页上那几条能改的：分辨率、画质、帧率、容器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordSetting {
+    Scale,
+    Quality,
+    Fps,
+    Format,
 }

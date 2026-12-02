@@ -34,6 +34,8 @@ pub enum Tile {
     Update,
     SkywardUpdate,
     Relabel,
+    /// 录屏：开始、暂停、停下这一段，以及录成什么样。
+    Record,
 }
 
 /// 没存过时摆的：原来那十二枚，一行四个、三排。
@@ -53,7 +55,7 @@ pub const DEFAULT: [Tile; 12] = [
 ];
 
 /// 全部磁贴，按默认摆的顺序排：前十二个是 [`DEFAULT`]，后面是后加的。
-pub const TILES: [Tile; 22] = [
+pub const TILES: [Tile; 23] = [
     Tile::Wlan,
     Tile::Vibrate,
     Tile::FileTransfer,
@@ -76,6 +78,7 @@ pub const TILES: [Tile; 22] = [
     Tile::Update,
     Tile::SkywardUpdate,
     Tile::Relabel,
+    Tile::Record,
 ];
 
 impl Tile {
@@ -104,6 +107,7 @@ impl Tile {
             Tile::Update => "update",
             Tile::SkywardUpdate => "skywardupdate",
             Tile::Relabel => "relabel",
+            Tile::Record => "record",
         }
     }
 
@@ -137,6 +141,7 @@ impl Tile {
             Tile::Update => l.among("系统更新", "系統更新", "System update"),
             Tile::SkywardUpdate => l.among("版本更新", "版本更新", "Version update"),
             Tile::Relabel => l.among("文件标签", "檔案標籤", "Relabel"),
+            Tile::Record => l.among("录屏", "錄影", "Record"),
         }
     }
 
@@ -171,6 +176,7 @@ impl Tile {
             Tile::Update => Icon::Restore,
             Tile::SkywardUpdate => Icon::Install,
             Tile::Relabel => Icon::Layers,
+            Tile::Record => Icon::Record,
         }
     }
 
@@ -195,6 +201,7 @@ impl Tile {
             Tile::Update => Some(Screen::Update),
             Tile::SkywardUpdate => Some(Screen::SkywardUpdate),
             Tile::Relabel => Some(Screen::Relabel),
+            Tile::Record => Some(Screen::Record),
         }
     }
 
@@ -290,7 +297,7 @@ mod tests {
     #[test]
     fn rank_follows_the_default_order() {
         assert!(Tile::Wlan.rank() < Tile::Vibrate.rank());
-        assert!(Tile::Relabel.rank() + 1 == TILES.len());
+        assert!(Tile::Record.rank() + 1 == TILES.len());
     }
 
     #[test]

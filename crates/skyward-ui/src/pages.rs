@@ -1,6 +1,6 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, DataApp, Dock, DownloadEnd, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, ImageAction, ImageCopy, Install, JobEnd, Keys, Pick, Place, Region, Rows,
+    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, ImageAction, ImageCopy, Install, JobEnd, Keys, Pick, Place, RecordSetting, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
@@ -75,6 +75,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::About => about(cx),
         Screen::Specs => specs(cx),
         Screen::ScreenOff => screen_off(cx),
+        Screen::Record => record(cx),
         Screen::Search => search(cx),
         Screen::Backup => backup(cx),
         Screen::Restore => restore(cx),
@@ -222,6 +223,89 @@ fn fit(c: Canvas, t: &Theme, bottom: f32) -> Canvas {
 
 fn hits(rects: &[Rect], actions: &[Action]) -> Vec<Hit> {
     rects.iter().zip(actions).map(|(&rect, &action)| Hit { rect, action }).collect()
+}
+
+/// 录屏页：这一段的状况、录成什么样（四条各点一下换一档），以及开始或停止。
+pub fn record(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let y = widgets::section_first(&mut c, t, f, top, l.among("这一段", "這一段", "This take"));
+    let state = match (s.record.on, s.record.paused) {
+        (true, true) => l.among("已暂停", "已暫停", "Paused"),
+        (true, false) => l.among("正在录制", "正在錄影", "Recording"),
+        _ => l.among("没有在录", "沒有在錄", "Not recording"),
+    };
+    let length = if s.record.on { s.record.elapsed.clone() } else { "—".to_string() };
+    let file = if s.record.file.is_empty() { l.among("还没有录过", "還沒有錄過", "None yet").to_string() } else { s.record.file.clone() };
+    let spec = if s.record.spec.is_empty() { "—".to_string() } else { s.record.spec.clone() };
+    let rows = [
+        (l.among("状态", "狀態", "State"), state.to_string()),
+        (l.among("已录", "已錄", "Length"), length),
+        (l.among("文件", "檔案", "File"), file),
+        (l.among("规格", "規格", "Format"), spec),
+    ];
+    let y = widgets::info_card(&mut c, t, f, y, &rows);
+
+    let y = widgets::section(&mut c, t, f, y, l.among("录成什么样", "錄成什麼樣", "How it records"));
+    let panel = (t.m.w, t.m.h);
+    let scale_names = [l.among("原画", "原畫", "Full"), l.among("高清", "高清", "Sharp"), l.among("标准", "標準", "Std"), l.among("流畅", "流暢", "Smooth")];
+    let quality_names = [l.among("高", "高", "High"), l.among("中", "中", "Mid"), l.among("低", "低", "Low")];
+    let sizes: Vec<String> = (0..crate::record::SCALES.len())
+        .map(|k| {
+            let z = crate::record::Settings::of(panel, k, s.record.quality, s.record.fps);
+            format!("{}×{}", z.width, z.height)
+        })
+        .collect();
+    let chosen = crate::record::Settings::of(panel, s.record.scale, s.record.quality, s.record.fps);
+    let per_minute = chosen.per_frame() as f64 * chosen.fps as f64 * 60.0 / 1e6;
+    let values = [
+        format!("{} {}", scale_names[s.record.scale.min(3)], sizes[s.record.scale.min(3)]),
+        quality_names[s.record.quality.min(2)].to_string(),
+        format!("{:.0} fps", crate::record::RATES[s.record.fps.min(3)]),
+    ];
+    let sized = format!("{}×{} · 每分钟约 {per_minute:.0} MB", chosen.width, chosen.height);
+    let locked = l.among("正在录制，停下这一段才能改", "正在錄影，停下這一段才能改", "Recording: stop this take to change it");
+    let rows = [
+        Row::new(l.among("分辨率", "解析度", "Size"))
+            .icon(BLUE, Icon::Record)
+            .subtitle(if s.record.on { locked } else { sized.as_str() })
+            .trail(Trail::Value(values[0].as_str())),
+        Row::new(l.among("画质", "畫質", "Quality"))
+            .icon(ORANGE, Icon::Record)
+            .subtitle(if s.record.on { locked } else { l.among("画质越高越清楚，文件也越大", "畫質越高越清楚，檔案也越大", "Higher quality is sharper and bigger") })
+            .trail(Trail::Value(values[1].as_str())),
+        Row::new(l.among("帧率", "幀率", "Frame rate"))
+            .icon(GREEN, Icon::Record)
+            .subtitle(if s.record.on { locked } else { l.among("60 帧最顺，15 帧最省；太高会补帧", "60 幀最順，15 幀最省；太高會補幀", "60 is smoothest, 15 the lightest; too high and frames repeat") })
+            .trail(Trail::Value(values[2].as_str())),
+        Row::new(l.among("容器", "容器", "Container"))
+            .icon(SLATE, Icon::Record)
+            .subtitle(if s.record.on {
+                locked
+            } else {
+                l.among("AVI 到处都能放；MP4 相册更认，但断电那份打不开", "AVI 到處都能放；MP4 相簿更認，但斷電那份打不開", "AVI plays anywhere; MP4 suits galleries, but a cut file has no index")
+            })
+            .trail(Trail::Value(if s.record.format == 0 { "AVI" } else { "MP4" })),
+    ];
+    let list = widgets::list(&mut c, t, f, y, &rows);
+    let mut out = hits(&list.rows, &[
+        Action::RecordSetting(RecordSetting::Scale),
+        Action::RecordSetting(RecordSetting::Quality),
+        Action::RecordSetting(RecordSetting::Fps),
+        Action::RecordSetting(RecordSetting::Format),
+    ]);
+
+    let doing = if s.record.on { l.among("停止录制", "停止錄影", "Stop recording") } else { l.among("开始录制", "開始錄影", "Start recording") };
+    let rows = [Row::new(doing).icon(RED, Icon::Record).trail(Trail::None)];
+    let list = widgets::list(&mut c, t, f, list.bottom + t.m.dp(10.0), &rows);
+    out.extend(hits(&list.rows, &[Action::Record]));
+    let bottom = widgets::footnote(&mut c, t, f, list.bottom, l.among(
+        "录好的文件在内部存储的 DCIM/Screenrecords，边录边写：断电最多丢最后一秒。录的时候那枚胶囊可以拖到任意位置：点左边的红点是暂停或继续，点右边的方块是结束这一段。",
+        "錄好的檔案在內部儲存的 DCIM/Screenrecords，邊錄邊寫：斷電最多丟最後一秒。錄的時候那枚膠囊可以拖到任意位置：點左邊的紅點是暫停或繼續，點右邊的方塊是結束這一段。",
+        "Takes go to DCIM/Screenrecords on internal storage and are written as they are recorded: a power cut loses the last second at most. Drag the pill anywhere while it runs; tap its dot to pause or carry on, tap its square to end the take.",
+    ));
+    Frame::new(t, fit(c, t, bottom), out, l.among("录屏", "錄影", "Screen recording"), top)
 }
 
 /// Recovery home, laid out like the Settings root: title, search, a device

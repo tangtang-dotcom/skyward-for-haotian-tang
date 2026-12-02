@@ -64,6 +64,8 @@ mod systems;
 mod terminal;
 mod tiles;
 #[cfg(test)]
+mod record_tests;
+#[cfg(test)]
 mod testing;
 mod update;
 mod wipe;
@@ -222,6 +224,8 @@ pub enum Screen {
     StoppedApps,
     /// 一个应用的详情：它是什么，能对它做什么。
     DataAppInfo,
+    /// 录屏：开录、停录、暂停，和录成多大、多清楚、多少帧、装进哪种容器。
+    Record,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,6 +469,14 @@ pub enum Action {
     DataAppRemove(usize),
     /// 排队启用一个已停用的应用。
     StoppedEnable(usize),
+    /// 打开录屏页，或开录、停录。
+    Record,
+    RecordStart,
+    RecordStop,
+    /// 停下这一段，或者接着录。
+    RecordPause(bool),
+    /// 改录屏页上的一档：分辨率、画质、帧率、容器。
+    RecordSetting(RecordSetting),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -724,6 +736,12 @@ pub enum Effect {
     /// phone at the next start of the recovery, which starts that step's
     /// programs.
     ChargeStep(ChargeMode),
+    /// 开录：由外面备好文件与写入线程，把文件名与规格报回来。
+    RecordStart,
+    /// 停录，收尾并报回帧数与时长。
+    RecordStop,
+    /// 停下来，或者接着录。
+    RecordPause(bool),
 }
 
 /// Where a finger came down on the glass, in screen pixels: kept to compare
@@ -779,10 +797,20 @@ enum Drag {
     /// A tile of the control centre held and dragged: the tile, where it is,
     /// and the slot it would drop into.
     TileDrag(TileDrag),
+    /// 录屏的计时胶囊被拖着：抓住时的偏移、动没动过、按的是红点还是结束方块。
+    RecordPill { grab: (f32, f32), moved: bool, dot: bool, stop: bool },
     Pattern,
     /// A finger that landed just after the panel lit; nothing it does
     /// counts until it lifts.
     Waking,
+}
+
+/// 录屏计时胶囊在屏幕上占的三块地方：整条、红点那一下、结束那一下。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pill {
+    pub body: Rect,
+    pub dot: Rect,
+    pub stop: Rect,
 }
 
 /// The sheet's full height, in pixels, for `tiles` tiles laid four to a row,
@@ -1470,6 +1498,8 @@ pub struct App {
     pub shade_editing: bool,
     /// 编辑时还留着的那枚磁贴：松手就落进它该在的格子。
     shade_drag: Option<TileDrag>,
+    /// 录屏计时胶囊在屏幕上占的地方，画完才有；没在录时清掉。
+    record_pill: Option<Pill>,
     /// When a screenshot asked for while the sheet shuts is taken: the sheet
     /// has to go first, so it is not in the picture.
     shot_when: Option<u64>,
@@ -1549,6 +1579,7 @@ impl App {
             shade_hits: Vec::new(),
             shade_editing: false,
             shade_drag: None,
+            record_pill: None,
             shot_when: None,
             dirty: true,
             w,
@@ -1628,7 +1659,7 @@ impl App {
         };
         let blink = self.blink_at(now).filter(|_| self.display_on).map(|(_, next)| next);
         let chord = self.chord.map(|(_, at)| at + CHORD_MS);
-        [self.toast.as_ref().map(|t| t.1), easing, self.idle_due(), held, repeat, blink, darkens, chord].into_iter().flatten().min()
+        [self.toast.as_ref().map(|t| t.1), easing, self.idle_due(), held, repeat, blink, darkens, chord, self.state.record.on.then_some(now + 1000)].into_iter().flatten().min()
     }
 
     /// Whether the control centre is up, coming up, or being pulled: something
@@ -1661,6 +1692,17 @@ impl App {
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // 录屏的计时每秒换一次字：录了多久，去掉停下的那几段。
+        if self.state.record.on {
+            let r = &self.state.record;
+            let at = if r.paused { r.paused_at } else { now };
+            let secs = at.saturating_sub(r.since).saturating_sub(r.held) / 1000;
+            let text = format!("{}:{:02}", secs / 60, secs % 60);
+            if text != self.state.record.elapsed {
+                self.state.record.elapsed = text;
+                self.dirty = true;
+            }
+        }
         // The control centre, once a finger has let it go, springs shut or
         // open on its own, a frame at a time.
         if let Some((at, from, _speed, period, target)) = self.shade_settle {

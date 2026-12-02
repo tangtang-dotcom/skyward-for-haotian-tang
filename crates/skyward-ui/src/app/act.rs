@@ -654,6 +654,26 @@ impl App {
                 let path = std::path::PathBuf::from(format!("{top}/{IMAGE_FOLDER}/{name}-{stamp}.img"));
                 return vec![Effect::DumpImage { name, path }];
             }
+            // 录屏页：开录、停录、暂停，和改分辨率/画质/帧率/容器。
+            Action::Record => return self.record_toggle(now),
+            Action::RecordSetting(which) => return self.record_cycle(which, now),
+            Action::RecordStart => return vec![Effect::RecordStart],
+            Action::RecordStop => return vec![Effect::RecordStop],
+            Action::RecordPause(on) => {
+                let r = &mut self.state.record;
+                if r.on {
+                    if on && !r.paused {
+                        r.paused = true;
+                        r.paused_at = now;
+                    } else if !on && r.paused {
+                        r.held += now.saturating_sub(r.paused_at);
+                        r.paused = false;
+                    }
+                    self.dirty = true;
+                    self.refresh();
+                }
+                return vec![Effect::RecordPause(on)];
+            }
             // 镜像页：再读一遍、选中一份、选这一滑动做什么。
             Action::ImageRefresh => {
                 let (storage, usb) = self.image_places();
@@ -1038,6 +1058,112 @@ impl App {
             }
         }
         fx
+    }
+
+    pub(super) fn record_toggle(&mut self, now: u64) -> Vec<Effect> {
+        if self.state.record.on {
+            return vec![Effect::RecordStop];
+        }
+        if !self.state.place_open(Place::Storage) {
+            let text = self.state.lang.among("录屏写在内部存储里：先完成「解密」。", "錄影寫在內部儲存裡：先完成「解密」。", "Recordings go to internal storage: unlock it first.");
+            self.say(text, now);
+            return Vec::new();
+        }
+        vec![Effect::RecordStart]
+    }
+
+    /// 胶囊上的红点按一下：这一段停在这里，或者接着录。停着的这段时间不算
+    /// 进已录时长，写进文件的时间轴也不留空档。
+    pub(super) fn record_paused(&mut self, now: u64) -> Vec<Effect> {
+        let r = &mut self.state.record;
+        if !r.on {
+            return Vec::new();
+        }
+        if r.paused {
+            r.held += now.saturating_sub(r.paused_at);
+            r.paused = false;
+        } else {
+            r.paused = true;
+            r.paused_at = now;
+        }
+        let paused = r.paused;
+        self.dirty = true;
+        self.refresh();
+        vec![Effect::RecordPause(paused), Effect::Haptic]
+    }
+
+    /// 换录屏的那一档：点一下下一档，转一圈回到第一档。正在录的时候不让改 ——
+    /// 画面大小一变，编码线程与写进去的文件头就都得重来。
+    fn record_cycle(&mut self, which: RecordSetting, now: u64) -> Vec<Effect> {
+        if self.state.record.on {
+            let text = self.state.lang.among("正在录制：停下这一段再改。", "正在錄影：停下這一段再改。", "Recording: stop this take before changing it.");
+            self.say(text, now);
+            return Vec::new();
+        }
+        let r = &mut self.state.record;
+        match which {
+            RecordSetting::Scale => r.scale = (r.scale + 1) % crate::record::SCALES.len(),
+            RecordSetting::Quality => r.quality = (r.quality + 1) % crate::record::QUALITIES.len(),
+            RecordSetting::Fps => r.fps = (r.fps + 1) % crate::record::RATES.len(),
+            RecordSetting::Format => r.format = (r.format + 1) % 2,
+        }
+        self.dirty = true;
+        self.refresh();
+        Vec::new()
+    }
+
+    /// 录屏开始了：页面与状态栏记下这一段。
+    pub fn record_started(&mut self, file: String, spec: String, now: u64) {
+        let chosen = (self.state.record.scale, self.state.record.quality, self.state.record.fps, self.state.record.format);
+        self.state.record = Record {
+            on: true,
+            since: now,
+            file,
+            spec,
+            elapsed: "0:00".into(),
+            frames: 0,
+            scale: chosen.0,
+            quality: chosen.1,
+            fps: chosen.2,
+            format: chosen.3,
+            // 上一段把胶囊拖到哪儿，这一段还从那儿开始。
+            pill: self.state.record.pill,
+            paused: false,
+            paused_at: 0,
+            held: 0,
+        };
+        self.dirty = true;
+        self.refresh();
+    }
+
+    /// 录屏没能开始，为什么。
+    pub fn record_failed(&mut self, why: &str, now: u64) {
+        self.state.record.on = false;
+        let text = format!("{}{}", self.state.lang.among("录屏没有开始：", "錄影沒有開始：", "Recording did not start: "), why);
+        self.say(&text, now);
+        self.dirty = true;
+        self.refresh();
+    }
+
+    /// 录屏停了，文件收好了。暂停的那笔账一并清掉：下一段从头算，胶囊上也
+    /// 不再挂着「已暂停」。
+    pub fn record_stopped(&mut self, file: &str, secs: u64, now: u64) {
+        self.state.record.on = false;
+        self.state.record.elapsed.clear();
+        self.state.record.paused = false;
+        self.state.record.paused_at = 0;
+        self.state.record.held = 0;
+        let text = format!(
+            "{}{}{}{}{}",
+            self.state.lang.among("已保存：", "已儲存：", "Saved: "),
+            file,
+            self.state.lang.among("（", "（", " ("),
+            secs,
+            self.state.lang.among(" 秒）", " 秒）", " s)"),
+        );
+        self.say(&text, now);
+        self.dirty = true;
+        self.refresh();
     }
 }
 

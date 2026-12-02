@@ -175,7 +175,69 @@ impl App {
         if self.shade > 0.0 {
             self.paint_shade(out, f, info, clock);
         }
+        // 录屏的计时画在最上面：页面之上都看得见。停了就把它占的矩形清掉，
+        // 否则那一块还会被当成胶囊吃掉手指。
+        if self.state.record.on {
+            self.compose_record_pill(out, f);
+        } else {
+            self.record_pill = None;
+        }
         out.dim(self.curtain.level(now));
+    }
+
+    /// 录屏的计时胶囊：红点（或暂停三角）、已录时长、暂停字样和结束方块。
+    pub(super) fn compose_record_pill(&mut self, out: &mut Canvas, f: &Fonts) {
+        let t = self.theme();
+        let m = &t.m;
+        let l = self.state.lang;
+        let paused = self.state.record.paused;
+        let busy = if self.state.record.elapsed.is_empty() { "0:00" } else { self.state.record.elapsed.as_str() };
+        let px = m.dp(13.5);
+        let dot = m.dp(6.5);
+        let pad = m.dp(11.0);
+        let gap = m.dp(8.0);
+        let h = m.dp(27.0);
+        let label = if paused { Some(l.among("已暂停", "已暫停", "Paused")) } else { None };
+        let label_px = m.dp(11.5);
+        let wide = out.text_width(&f.strong, busy, px)
+            + label.map_or(0.0, |said| gap * 0.6 + out.text_width(&f.value, said, label_px));
+        // 右边那一下：一条细竖线，加一枚白色方块（停录的那个方框）。
+        let btn = dot * 2.0;
+        let sep = gap * 0.9;
+        let w = pad * 2.0 + dot * 2.0 + gap + wide + sep * 2.0 + btn;
+        // 默认贴着右上角；拖过就按拖到的地方放，拖出屏幕的边就推回来。
+        let (x, y) = match self.state.record.pill {
+            Some((x, y)) => ((x.min(m.w as f32 - w)).max(0.0), (y.min(m.h as f32 - h)).max(0.0)),
+            None => (m.w as f32 - m.margin - w, m.dp(46.0)),
+        };
+        let ink = Rgba::rgb(255, 255, 255);
+        out.shadow_round_rect(x, y, w, h, h / 2.0, m.dp(7.0), Rgba::rgb(0, 0, 0).with_alpha(72));
+        out.fill_round_rect(x, y, w, h, h / 2.0, Rgba::rgb(16, 16, 18).with_alpha(if paused { 196 } else { 226 }));
+        let cx = x + pad + dot;
+        let cy = y + h / 2.0;
+        if paused {
+            // 播放三角：暂停时红点收起来，看到的是「按一下接着录」。
+            out.fill_convex(&[(cx - dot * 0.66, cy - dot), (cx + dot * 0.9, cy), (cx - dot * 0.66, cy + dot)], ink);
+        } else {
+            out.fill_circle(cx, cy, dot, Rgba::rgb(240, 64, 64));
+        }
+        let mut left = x + pad + dot * 2.0 + gap;
+        out.text_vc(&f.strong, busy, left, cy, px, if paused { ink.with_alpha(190) } else { ink }, None);
+        left += out.text_width(&f.strong, busy, px);
+        if let Some(said) = label {
+            left += gap * 0.6;
+            out.text_vc(&f.value, said, left, cy, label_px, ink.with_alpha(150), None);
+        }
+        // 结束那一下：竖线把时间与按钮分开，方块画在它右边半个按钮的位置。
+        let cut = x + w - pad - btn - sep * 2.0;
+        out.fill_round_rect(cut, cy - m.dp(7.0), m.dp(0.7), m.dp(14.0), m.dp(0.35), ink.with_alpha(56));
+        let side = dot * 1.45;
+        out.fill_round_rect(cut + sep * 2.0 + (btn - side) / 2.0, cy - side / 2.0, side, side, m.dp(2.0), ink.with_alpha(232));
+        self.record_pill = Some(Pill {
+            body: crate::geom::Rect::new(x, y, w, h),
+            dot: crate::geom::Rect::new(x, y, pad + dot * 2.0 + gap * 0.5, h),
+            stop: crate::geom::Rect::new(cut, y, x + w - cut, h),
+        });
     }
 
     /// The control centre, pulled down from the top edge: the time and the

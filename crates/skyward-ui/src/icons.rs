@@ -65,6 +65,8 @@ pub enum Icon {
     Battery,
     /// Two phones, the one behind showing round the one in front.
     Systems,
+    /// A video camera, as screen recording is drawn.
+    Record,
 }
 
 /// The stock icons' box: every outline here is laid out in it.
@@ -346,6 +348,10 @@ const SYSTEMS: &[Part] = &[
     cut(Shape::Line("M14.4,20.2H18", 1.3)),
 ];
 
+const RECORD: &[Part] = &[add(Shape::Fill(
+    "M3,7.5C3,6.12 4.12,5 5.5,5H15.5C16.88,5 18,6.12 18,7.5V9.2L23.1,6.2C23.77,5.8 24.6,6.28 24.6,7.06V16.94C24.6,17.72 23.77,18.2 23.1,17.8L18,14.8V16.5C18,17.88 16.88,19 15.5,19H5.5C4.12,19 3,17.88 3,16.5V7.5Z",
+))];
+
 /// What `icon`'s glyph is drawn from, and at what share of its size.
 fn outline(icon: Icon) -> (&'static [Part], f32) {
     match icon {
@@ -371,6 +377,7 @@ fn outline(icon: Icon) -> (&'static [Part], f32) {
         Icon::Wlan => (WLAN, 1.0),
         Icon::Battery => (BATTERY, 1.0),
         Icon::Systems => (SYSTEMS, 1.0),
+        Icon::Record => (RECORD, 1.0),
     }
 }
 
