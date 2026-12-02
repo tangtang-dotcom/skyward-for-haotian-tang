@@ -38,6 +38,8 @@ use std::path::PathBuf;
 mod act;
 mod backup;
 mod charging;
+pub mod dataapp;
+mod dataapp_list;
 mod decrypt;
 mod draw;
 mod entry;
@@ -69,6 +71,7 @@ mod wlan;
 
 pub use backup::*;
 pub use charging::*;
+pub use dataapp::*;
 pub use decrypt::*;
 pub use entry::*;
 pub use filesystem::*;
@@ -211,6 +214,14 @@ pub enum Screen {
     ModuleInfo,
     /// How fast the phone is let to charge, and what the charger is doing.
     Charge,
+    /// 用户自己装的应用，`/data/app` 里的。
+    DataApps,
+    /// 系统分区里预装的应用，只读。
+    SystemApps,
+    /// 已经停用的应用，等下次开机能再启用。
+    StoppedApps,
+    /// 一个应用的详情：它是什么，能对它做什么。
+    DataAppInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +265,8 @@ pub enum Confirm {
     ImageRestore,
     /// Delete the image chosen; a swipe confirms.
     ImageDelete,
+    /// 卸载详情页显示的应用。
+    DeleteApp,
 }
 
 /// What a control does when touched.
@@ -436,6 +449,22 @@ pub enum Action {
     ImagePick(usize),
     /// Choose what the images page's one slider does.
     ImageAction(ImageAction),
+    /// 打开用户应用的详情。
+    DataAppOpen(usize),
+    /// 打开系统应用的详情。
+    SysAppOpen(usize),
+    /// 排队停用或启用一个系统应用。
+    SysAppToggle(usize),
+    /// 把系统应用的安装包导到内部存储。
+    SysAppExport(usize),
+    /// 排队停用系统应用。
+    SysAppDisable(usize),
+    /// 排队启用系统应用。
+    SysAppEnable(usize),
+    /// 请求卸载用户应用，等滑动确认。
+    DataAppRemove(usize),
+    /// 排队启用一个已停用的应用。
+    StoppedEnable(usize),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -511,6 +540,18 @@ pub enum Effect {
     /// Read the modules for the modules page, telling them with
     /// [`App::set_modules`].
     ReadModules,
+    /// 读用户应用，逐条把名字补上。
+    ReadDataApps,
+    /// 读系统分区的应用。
+    ReadSystemApps,
+    /// 读已停用的应用（`pm-state`）。
+    ReadAppStates,
+    /// 卸载用户应用（只对 `/data/app` 里的）：包名、目录。
+    DataAppRemove(String, String),
+    /// 把系统应用的 apk 从 `from` 导到内部存储，名 `name`。
+    ExportApk { from: String, name: String },
+    /// 把应用的停用/启用排进下次开机。
+    QueueAppState { package: String, disable: bool },
     /// Keep the control centre's tiles as they now lie, for the starts that
     /// follow.
     KeepTiles(Vec<Tile>),

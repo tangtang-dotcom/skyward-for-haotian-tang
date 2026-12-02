@@ -1,4 +1,5 @@
 use crate::aod;
+use crate::appstate;
 use crate::charge;
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
@@ -83,6 +84,8 @@ const REST: Duration = Duration::from_secs(5);
 /// own folder, and where in internal storage the others do.
 const TMP_LOGS: &str = "/skyward/run/logs";
 const STORAGE_LOGS: &str = "Skyward/logs";
+/// 系统应用的安装包导到内部存储时放在这里。
+const STORAGE_APKS: &str = "Skyward/apks";
 
 /// The folder of internal storage the system saves its own screenshots in,
 /// which the gallery shows as its screenshots, and where in the recovery
@@ -1346,6 +1349,8 @@ struct Pages<'a> {
     systems_worker: Option<systems::Worker>,
     /// Installing a module through the phone's root manager, under way.
     modules_worker: Option<modules::Worker>,
+    /// 读应用列表的线程发回来的东西；还在读时是 `Some`。
+    apps_feed: Option<std::sync::mpsc::Receiver<Feed>>,
     /// A switch the system asked for, under way; then the phone starts the
     /// system switched to.
     switch_asked: bool,
@@ -1593,6 +1598,7 @@ impl<'a> Pages<'a> {
             merger: None,
             systems_worker,
             modules_worker: None,
+            apps_feed: None,
             switch_asked: false,
             switched: false,
             servers: Arc::new(Mutex::new(Vec::new())),
@@ -1793,6 +1799,7 @@ impl<'a> Pages<'a> {
         self.merge_told(now)?;
         self.systems_told(now)?;
         self.modules_told(now);
+        self.data_apps_told(now);
         self.wlan_told()?;
         self.keep_settings(now)?;
         self.updates_told(now)?;
@@ -2092,7 +2099,8 @@ impl<'a> Pages<'a> {
             || self.skyward_checker.is_some()
             || self.skyward_updater.is_some()
             || systems_busy
-            || self.modules_worker.is_some();
+            || self.modules_worker.is_some()
+            || self.apps_feed.is_some();
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
             Some(sh) => !sh.waiting()?,
@@ -2473,6 +2481,48 @@ impl Pages<'_> {
         if ended {
             self.modules_worker = None;
             self.app.set_modules(modules::read());
+        }
+    }
+
+    /// 应用列表线程发回来的东西：整张列表、一个应用的名字，或者读失败。
+    /// 每轮收几条就画一次，名字一条条填进列表。
+    fn data_apps_told(&mut self, _now: u64) {
+        let Some(rx) = &self.apps_feed else { return };
+        let mut done = 0;
+        let mut ended = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Feed::System(list)) => {
+                    self.app.set_sys_apps(list);
+                    done += 1;
+                }
+                Ok(Feed::Apps(apps)) => {
+                    self.app.set_apps(Ok(apps));
+                    done += 1;
+                }
+                Ok(Feed::Failed(why)) => {
+                    self.app.set_apps(Err(why));
+                    done += 1;
+                }
+                Ok(Feed::Name(i, label)) => {
+                    self.app.data_app_enriched(i, label);
+                    done += 1;
+                    if done >= 32 {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if done > 0 {
+            self.app.refresh();
+        }
+        if ended {
+            self.apps_feed = None;
         }
     }
 
@@ -2938,6 +2988,74 @@ impl Pages<'_> {
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
+            Effect::ReadDataApps => {
+                // 扫目录、读 packages.xml、算体积都在后台做：上一份列表继续显示，
+                // 新的到了再换。
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.apps_feed = Some(rx);
+                std::thread::Builder::new().name("data apps".into()).spawn(move || {
+                    let rough = dirs_only();
+                    if !rough.is_empty() && tx.send(Feed::Apps(rough)).is_err() {
+                        return;
+                    }
+                    match quick_data_apps() {
+                        Ok(apps) => {
+                            let total = apps.len();
+                            if tx.send(Feed::Apps(apps.clone())).is_err() {
+                                return;
+                            }
+                            // 让主循环先收下列表与最初几下点击，再开始解 apk。
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            for (i, app) in apps.iter().enumerate() {
+                                let label =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| enrich_one(&app.dir)))
+                                        .ok()
+                                        .flatten()
+                                        .unwrap_or_else(|| app.package.clone());
+                                if tx.send(Feed::Name(i, label)).is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = skyward_sys::kmsg(&format!("data apps: {total} listed"));
+                        }
+                        Err(why) => {
+                            let _ = tx.send(Feed::Failed(why));
+                        }
+                    }
+                })?;
+            }
+            Effect::ReadSystemApps => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.apps_feed = Some(rx);
+                std::thread::Builder::new().name("system apps".into()).spawn(move || {
+                    let list = system_apps();
+                    let _ = tx.send(Feed::System(list));
+                })?;
+            }
+            // 把系统应用的安装包导到内部存储。
+            Effect::ExportApk { from, name } => {
+                let l = self.app.state.lang;
+                match export_apk(&from, &name) {
+                    Ok(path) => self.app.report(&skyward_ui::fmt::exported(l, &path.display().to_string()), now),
+                    Err(e) => self.app.report(&skyward_ui::fmt::export_failed(l, &format!("{e:#}")), now),
+                }
+            }
+            Effect::ReadAppStates => {
+                self.app.set_app_disabled(crate::appstate::states());
+            }
+            Effect::QueueAppState { package, disable } => match crate::appstate::queue(&package, disable) {
+                Ok(()) => self.app.app_state_queued(&package, disable, monotonic_ms()),
+                Err(e) => self.app.report(&format!("{package}：{e}"), monotonic_ms()),
+            },
+            Effect::DataAppRemove(package, dir) => {
+                match remove_data_app(&package, &dir) {
+                    Ok(()) => self.app.report(&format!("{package} 已卸载"), monotonic_ms()),
+                    Err(e) => self.app.report(&format!("卸载失败：{e}"), monotonic_ms()),
+                }
+                if let Ok(apps) = quick_data_apps() {
+                    self.app.set_apps(Ok(apps));
+                }
+            }
             Effect::ReadModules => self.app.set_modules(modules::read()),
             Effect::KeepTiles(tiles) => {
                 self.app.state.tiles = tiles;
@@ -3490,4 +3608,253 @@ impl Pages<'_> {
         }
         Ok(())
     }
+}
+
+/// 读应用列表的那一路线程发回来的东西：整张列表、一个应用的名字，或者读失败。
+enum Feed {
+    System(Vec<skyward_ui::app::dataapp::DataApp>),
+    Apps(Vec<skyward_ui::app::dataapp::DataApp>),
+    Name(usize, String),
+    Failed(String),
+}
+
+/// `/data/app` 下有哪些应用目录，只看目录、不读 apk：毫秒级，先把列表摆出来，
+/// 名字随后由 [`enrich_one`] 一条条补上。
+fn dirs_only() -> Vec<skyward_ui::app::dataapp::DataApp> {
+    use skyward_ui::app::dataapp as app;
+    let Ok(top) = std::fs::read_dir("/data/app") else { return Vec::new() };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for entry in top.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("~~") {
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                dirs.extend(inner.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+        } else {
+            dirs.push(path);
+        }
+    }
+    let mut out = Vec::new();
+    for path in dirs {
+        if !path.join("base.apk").exists() {
+            continue;
+        }
+        let dir_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let package = app::package_of(&dir_name);
+        out.push(app::DataApp {
+            label: package.clone(),
+            package,
+            dir: path.to_string_lossy().into_owned(),
+            version: String::new(),
+            installed: 0,
+            updated: 0,
+            size: 0,
+            icon: Vec::new(),
+            system: false,
+        });
+    }
+    out.sort_by(|a, b| a.package.cmp(&b.package));
+    out
+}
+
+/// `/data/app` 里有哪些应用、装在什么时候：只读目录和 `packages.xml`，不碰 apk
+/// 里面，所以是毫秒级的。名字先拿包名顶着，随后由 [`enrich_one`] 补上。
+fn quick_data_apps() -> Result<Vec<skyward_ui::app::dataapp::DataApp>, String> {
+    use skyward_ui::app::dataapp as app;
+    let times = std::fs::read_to_string("/data/system/packages.xml")
+        .map(|text| app::install_times(&text))
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    // 只看用户自己装的应用：预装的那些在 /system、/product 这些分区里。
+    let mut user_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(top) = std::fs::read_dir("/data/app") {
+        for entry in top.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("~~") {
+                if let Ok(inner) = std::fs::read_dir(&path) {
+                    user_dirs.extend(inner.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+                }
+            } else {
+                user_dirs.push(path);
+            }
+        }
+    }
+    for path in user_dirs {
+        let Some(apk) = apk_in(&path) else { continue };
+        let dir_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let package = app::package_of(&dir_name);
+        // 存档里没记这个包时，用 apk 文件的修改时间兜底。
+        let (installed, updated) = match times.get(&package).copied() {
+            Some((first, last)) if first > 0 => (first, last),
+            _ => {
+                let when = std::fs::metadata(&apk)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                (when * 1000, when * 1000)
+            }
+        };
+        out.push(app::DataApp {
+            label: package.clone(),
+            package,
+            dir: path.to_string_lossy().into_owned(),
+            version: String::new(),
+            installed: installed / 1000,
+            updated: updated / 1000,
+            size: app::size_of(&path),
+            icon: Vec::new(),
+            system: false,
+        });
+    }
+    out.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.package.cmp(&b.package)));
+    Ok(out)
+}
+
+/// 从 apk 的 AndroidManifest.xml 读真实包名，失败退回 None。
+fn real_package_of(apk: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(apk).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut manifest = Vec::new();
+    zip.by_name("AndroidManifest.xml").ok()?.read_to_end(&mut manifest).ok()?;
+    skyward_ui::app::dataapp::manifest_package(&manifest)
+}
+
+/// 一个目录里的 apk：`base.apk` 优先，否则第一个 `.apk`。
+fn apk_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let base = dir.join("base.apk");
+    if base.is_file() {
+        return Some(base);
+    }
+    let list = std::fs::read_dir(dir).ok()?;
+    list.flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "apk"))
+}
+
+/// 系统分区里的预装应用：只读页用。recovery 里手机分区挂在 /mnt 下。
+fn system_apps() -> Vec<skyward_ui::app::dataapp::DataApp> {
+    use skyward_ui::app::dataapp as app;
+    let mut out = Vec::new();
+    for root in [
+        "/mnt/system/system/app",
+        "/mnt/system/system/priv-app",
+        "/mnt/product/app",
+        "/mnt/product/priv-app",
+        "/mnt/system_ext/app",
+        "/mnt/system_ext/priv-app",
+        "/vendor/app",
+        "/odm/app",
+    ] {
+        let Ok(list) = std::fs::read_dir(root) else { continue };
+        for entry in list.flatten() {
+            let path = entry.path();
+            let (dir, apk) = if path.is_dir() {
+                (path.clone(), apk_in(&path))
+            } else if path.extension().is_some_and(|e| e == "apk") {
+                (path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone()), Some(path.clone()))
+            } else {
+                continue;
+            };
+            let Some(apk) = apk else { continue };
+            let stem = apk.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let fallback = if stem.eq_ignore_ascii_case("base") {
+                dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                stem
+            };
+            if fallback.is_empty() {
+                continue;
+            }
+            // apk 文件名不一定是包名，停用时 pm 要真包名：从 manifest 读一次。
+            let package = real_package_of(&apk).unwrap_or(fallback);
+            out.push(app::DataApp {
+                label: package.clone(),
+                package,
+                dir: dir.to_string_lossy().into_owned(),
+                version: String::new(),
+                installed: 0,
+                updated: 0,
+                size: 0,
+                icon: Vec::new(),
+                system: true,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.package.cmp(&b.package));
+    out
+}
+
+/// 一个应用自己起的名字：解它的清单、资源表。慢，只在后台线程里一条条做。
+/// 图标不取：各应用图标形态不一，认不全时不如统一显示同一个。
+fn enrich_one(dir: &str) -> Option<String> {
+    use skyward_ui::app::dataapp as app;
+    use std::io::Read;
+    let path = std::path::Path::new(dir);
+    let package = app::package_of(&path.file_name()?.to_string_lossy());
+    let file = std::fs::File::open(apk_in(path)?).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut manifest = Vec::new();
+    zip.by_name("AndroidManifest.xml").ok()?.read_to_end(&mut manifest).ok()?;
+    let mut label = app::literal_label(&manifest);
+    if label.is_none() {
+        if let Some(id) = app::label_id(&manifest) {
+            let mut arsc = Vec::new();
+            if let Ok(mut entry) = zip.by_name("resources.arsc") {
+                let _ = entry.read_to_end(&mut arsc);
+            }
+            label = app::resolve_string(&arsc, id);
+        }
+    }
+    Some(label.unwrap_or(package))
+}
+
+/// 把用户应用卸掉：`/data/app` 里的文件夹，和它在 `/data/data` 留下的东西。
+fn remove_data_app(package: &str, dir: &str) -> Result<(), String> {
+    // 系统分区的应用删了会让系统起不来，这里只删用户装在 /data 的那部分。
+    if !dir.starts_with("/data/app") {
+        return Err(format!("{package} 装在系统分区，不能这样卸载"));
+    }
+    for at in [dir.to_string(), format!("/data/data/{package}")] {
+        match std::fs::remove_dir_all(&at) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{at}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// 把系统应用的安装包复制到内部存储（导不出去时返回原因）。
+fn export_apk(from: &str, name: &str) -> Result<PathBuf> {
+    let path = Path::new(from);
+    let apk = match path.is_file() {
+        true => path.to_path_buf(),
+        false => apk_in(path).with_context(|| format!("no package in {from}"))?,
+    };
+    let into = Path::new(skyward_crypto::data::SDCARD).join(STORAGE_APKS);
+    let there = into.ancestors().find(|p| p.exists()).context("the root is always there")?;
+    let ownership = ownership(there)?;
+    skyward_files::make_folders(&into, ownership)?;
+    let dest = into.join(format!("{name}.apk"));
+    match fs::remove_file(&dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("replace {}", dest.display())),
+    }
+    let mut source = fs::File::open(&apk).with_context(|| format!("read {}", apk.display()))?;
+    let mut file = skyward_files::make_file(&dest, ownership)?;
+    std::io::copy(&mut source, &mut file).with_context(|| format!("write {}", dest.display()))?;
+    file.sync_all().with_context(|| format!("write {}", dest.display()))?;
+    Ok(dest)
 }

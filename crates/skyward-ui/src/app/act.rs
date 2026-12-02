@@ -671,6 +671,62 @@ impl App {
                     self.refresh();
                 }
             }
+            Action::SysAppToggle(i) => {
+                let package = match &self.state.sys_apps {
+                    Some(list) => list.get(i).map(|a| a.package.clone()),
+                    None => None,
+                };
+                if let Some(package) = package {
+                    let now_disabled = match self.state.app_state_queued.get(&package) {
+                        Some(&d) => d,
+                        None => self.state.app_disabled.as_ref().and_then(|m| m.get(&package)).copied().unwrap_or(false),
+                    };
+                    return vec![Effect::QueueAppState { package, disable: !now_disabled }];
+                }
+            }
+            Action::SysAppOpen(k) => {
+                let Some(list) = &self.state.sys_apps else { return Vec::new() };
+                if list.get(k).is_none() {
+                    return Vec::new();
+                }
+                self.state.app_at = None;
+                self.state.sys_at = Some(k);
+                return self.act(Action::Open(Screen::DataAppInfo), now);
+            }
+            Action::SysAppExport(k) => {
+                let Some(a) = self.state.sys_apps.as_ref().and_then(|l| l.get(k)) else { return Vec::new() };
+                return vec![Effect::ExportApk { from: a.dir.clone(), name: a.package.clone() }];
+            }
+            Action::SysAppDisable(k) => {
+                let Some(a) = self.state.sys_apps.as_ref().and_then(|l| l.get(k)) else { return Vec::new() };
+                self.state.app_state_queued.insert(a.package.clone(), true);
+                return vec![Effect::QueueAppState { package: a.package.clone(), disable: true }];
+            }
+            Action::SysAppEnable(k) => {
+                let Some(a) = self.state.sys_apps.as_ref().and_then(|l| l.get(k)) else { return Vec::new() };
+                self.state.app_state_queued.insert(a.package.clone(), false);
+                return vec![Effect::QueueAppState { package: a.package.clone(), disable: false }];
+            }
+            Action::StoppedEnable(k) => {
+                let Some(map) = &self.state.app_disabled else { return Vec::new() };
+                let stopped: Vec<String> = map.iter().filter(|(_, off)| **off).map(|(p, _)| p.clone()).collect();
+                let Some(package) = stopped.get(k).cloned() else { return Vec::new() };
+                self.state.app_state_queued.insert(package.clone(), false);
+                return vec![Effect::QueueAppState { package, disable: false }];
+            }
+            Action::DataAppOpen(k) => {
+                self.state.app_at = Some(k);
+                self.state.sys_at = None; // 避免复用上次系统详情
+                return self.act(Action::Open(Screen::DataAppInfo), now);
+            }
+            Action::DataAppRemove(k) => {
+                if let Some(Ok(list)) = &self.state.apps
+                    && list.get(k).is_some()
+                {
+                    self.state.app_confirm = Some(k);
+                    self.refresh();
+                }
+            }
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
@@ -968,6 +1024,16 @@ impl App {
                     }
                     Some(file) => fx.push(Effect::DeleteImageBackup { place, file }),
                     None => self.say(l.among("先选一份镜像", "先選一份映像檔", "Choose an image first"), now),
+                }
+            }
+            Confirm::DeleteApp => {
+                if let Some(k) = self.state.app_confirm.take() {
+                    if let Some(Ok(list)) = &self.state.apps {
+                        if let Some(a) = list.get(k) {
+                            fx.push(Effect::DataAppRemove(a.package.clone(), a.dir.clone()));
+                            self.refresh();
+                        }
+                    }
                 }
             }
         }

@@ -339,6 +339,22 @@ impl App {
                 self.state.modules = None;
                 vec![Effect::ReadModules]
             }
+            // 应用列表页每次打开都重读。
+            Screen::DataApps => {
+                self.state.apps = None;
+                vec![Effect::ReadDataApps]
+            }
+            Screen::SystemApps => {
+                self.state.sys_apps = None;
+                vec![Effect::ReadSystemApps, Effect::ReadAppStates]
+            }
+            Screen::StoppedApps => vec![Effect::ReadAppStates],
+            // 进详情页时把上一次没确认的卸载放下：换一个应用（或系统应用）时
+            // 不能还立着上一张滑动卡，否则会把旧的那一条删掉。
+            Screen::DataAppInfo => {
+                self.state.app_confirm = None;
+                Vec::new()
+            }
             // The partitions page reads the partition table each time it
             // opens.
             Screen::Partitions => {

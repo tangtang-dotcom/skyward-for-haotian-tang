@@ -1,5 +1,5 @@
 use crate::app::{
-    Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
+    Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, DataApp, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, ImageAction, ImageCopy, Install, JobEnd, Keys, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
@@ -116,6 +116,10 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Modules => modules(cx),
         Screen::ModuleInfo => module_info(cx),
         Screen::Charge => charge(cx),
+        Screen::DataApps => data_apps(cx),
+        Screen::SystemApps => system_apps(cx),
+        Screen::StoppedApps => stopped_apps(cx),
+        Screen::DataAppInfo => data_app_info(cx),
     }
 }
 
@@ -135,6 +139,9 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
     }
     if which == Confirm::ImageDelete {
         return (s.lang.among("滑动以删除镜像", "滑動以刪除映像檔", "Slide to delete the image"), true);
+    }
+    if which == Confirm::DeleteApp {
+        return (s.lang.among("滑动以卸载应用", "滑動以卸載應用程式", "Slide to uninstall"), true);
     }
     let (label, danger) = match which {
         Confirm::Filesystem => match s.fs_action {
@@ -159,6 +166,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::InstallSystem => (confirm::INSTALL, false),
         Confirm::ImageRestore | Confirm::ImageDelete => unreachable!("the images page's label is returned above"),
         Confirm::DeleteModule => unreachable!("the modules page's label is returned above"),
+        Confirm::DeleteApp => unreachable!("the app's label is returned above"),
     };
     (s.lang.pick(label), danger)
 }
@@ -312,6 +320,9 @@ pub fn home(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.among("模块管理", "模組管理", "Modules")).icon(SLATE, Icon::Layers),
+        Row::new(l.among("用户应用", "使用者應用", "User apps")).icon(SLATE, Icon::Install),
+        Row::new(l.among("系统应用", "系統應用", "System apps")).icon(SLATE, Icon::Install),
+        Row::new(l.among("已停用应用", "已停用應用", "Disabled apps")).icon(SLATE, Icon::Lock),
         Row::new(l.among("充电设置", "充電設定", "Charge settings")).icon(BLUE, Icon::Battery),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
@@ -320,6 +331,9 @@ pub fn home(cx: &Ctx) -> Frame {
         Action::Open(Screen::Wipe),
         Action::Open(Screen::Advanced),
         Action::Open(Screen::Modules),
+        Action::Open(Screen::DataApps),
+        Action::Open(Screen::SystemApps),
+        Action::Open(Screen::StoppedApps),
         Action::Open(Screen::Charge),
         Action::Open(Screen::Settings),
         Action::Open(Screen::Reboot),
@@ -601,6 +615,193 @@ pub fn module_info(cx: &Ctx) -> Frame {
         y = track.y + track.h + t.m.card_gap;
     }
     Frame::new(t, fit(c, t, y), out, title, top)
+}
+
+/// 用户自己装在 data 分区里的应用，按安装时间从新到旧。
+pub fn data_apps(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut acts: Vec<Action> = Vec::new();
+    match &s.apps {
+        None => rows.push(Row::new(l.among("正在读取…", "正在讀取…", "Reading…")).trail(Trail::None)),
+        Some(Err(why)) => {
+            rows.push(Row::new(l.among("读取失败", "讀取失敗", "Not read")).subtitle(why.as_str()).trail(Trail::None))
+        }
+        Some(Ok(list)) if list.is_empty() => rows.push(
+            Row::new(l.among("数据分区里没有应用", "資料分區裡沒有應用", "No apps in the data partition")).trail(Trail::None),
+        ),
+        Some(Ok(list)) => {
+            for (k, a) in list.iter().enumerate() {
+                let mut row = Row::new(a.label.as_str()).icon(PURPLE, Icon::Layers);
+                row.sub = Some(a.package.as_str());
+                rows.push(row);
+                acts.push(Action::DataAppOpen(k));
+            }
+        }
+    }
+    let listed = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&listed.rows, &acts);
+    let title = l.among("用户应用", "使用者應用", "User apps");
+    Frame::new(t, fit(c, t, listed.bottom), out, title, top)
+}
+
+/// 系统分区里预装的应用，只读；每个可排队停用或启用，也可导出安装包。
+pub fn system_apps(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut acts: Vec<Action> = Vec::new();
+    match &s.sys_apps {
+        None => rows.push(Row::new(l.among("正在读取…", "正在讀取…", "Reading…")).trail(Trail::None)),
+        Some(list) if list.is_empty() => {
+            rows.push(Row::new(l.among("没有读到系统应用", "沒有讀到系統應用", "No system apps found")).trail(Trail::None))
+        }
+        Some(list) => {
+            for (k, a) in list.iter().enumerate() {
+                let known = s.app_disabled.as_ref().and_then(|m| m.get(&a.package)).copied().unwrap_or(false);
+                let queued = s.app_state_queued.get(&a.package).copied();
+                let trail = match queued {
+                    Some(true) => Trail::Text(l.among("待停用", "待停用", "to disable")),
+                    Some(false) => Trail::Text(l.among("待启用", "待啟用", "to enable")),
+                    None if known => Trail::Text(l.among("已停用", "已停用", "disabled")),
+                    None => Trail::Arrow,
+                };
+                let mut row = Row::new(a.label.as_str()).icon(SLATE, Icon::Layers).trail(trail);
+                row.sub = Some(a.package.as_str());
+                rows.push(row);
+                acts.push(Action::SysAppOpen(k));
+            }
+        }
+    }
+    let listed = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&listed.rows, &acts);
+    let title = l.among("系统应用", "系統應用", "System apps");
+    Frame::new(t, fit(c, t, listed.bottom), out, title, top)
+}
+
+/// 已经停用的应用；点一下排进下次开机启用回来。
+pub fn stopped_apps(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut acts: Vec<Action> = Vec::new();
+    match &s.app_disabled {
+        None => rows.push(Row::new(l.among("正在读取…", "正在讀取…", "Reading…")).trail(Trail::None)),
+        Some(map) => {
+            let stopped: Vec<&String> = map.iter().filter(|(_, off)| **off).map(|(p, _)| p).collect();
+            if stopped.is_empty() {
+                rows.push(Row::new(l.among("没有停用的应用", "沒有停用的應用", "No disabled apps")).trail(Trail::None));
+            } else {
+                for (k, package) in stopped.iter().enumerate() {
+                    let queued = s.app_state_queued.get(package.as_str()).copied();
+                    let sub = match queued {
+                        Some(false) => l.among(
+                            "已排队启用，下次开机会回来",
+                            "已排隊啟用，下次開機會回來",
+                            "queued to come back at the next start",
+                        ),
+                        _ => l.among("点这里启用回来", "點這裡啟用回來", "Tap to bring it back"),
+                    };
+                    let mut row = Row::new(package.as_str()).icon(ORANGE, Icon::Shield).tint(t.pal.subtitle);
+                    row.sub = Some(sub);
+                    rows.push(row);
+                    acts.push(Action::StoppedEnable(k));
+                }
+            }
+        }
+    }
+    let listed = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&listed.rows, &acts);
+    let title = l.among("已停用的应用", "已停用的應用", "Disabled apps");
+    Frame::new(t, fit(c, t, listed.bottom), out, title, top)
+}
+
+/// 一个应用的详情：它是什么，还能拿它做什么。
+pub fn data_app_info(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let from_system = s.sys_at.is_some();
+    let at = s.sys_at.or(s.app_at).unwrap_or(0);
+    let title = l.among("应用管理", "應用管理", "Apps");
+    let picked: Option<&DataApp> = if from_system {
+        s.sys_apps.as_ref().and_then(|list| list.get(at))
+    } else {
+        match &s.apps {
+            Some(Ok(list)) => list.get(at),
+            _ => None,
+        }
+    };
+    let Some(a) = picked else {
+        return Frame::new(t, fit(c, t, top), Vec::new(), title, top);
+    };
+    let mut facts: Vec<(&str, String)> = vec![
+        (l.among("包名", "包名", "Package"), a.package.clone()),
+        (l.among("位置", "位置", "Where"), a.dir.clone()),
+        (l.among("占用", "佔用", "Size"), fmt::file_size(a.size)),
+    ];
+    if from_system {
+        facts.push((
+            l.among("类型", "類型", "Kind"),
+            l.among("系统分区（只读）", "系統分區（唯讀）", "System partition (read-only)").to_string(),
+        ));
+        if !a.version.is_empty() {
+            facts.push((l.among("版本", "版本", "Version"), a.version.clone()));
+        }
+    } else {
+        facts.push((l.among("名称", "名稱", "Name"), a.label.clone()));
+        if !a.version.is_empty() {
+            facts.push((l.among("版本", "版本", "Version"), a.version.clone()));
+        }
+        if a.installed > 0 {
+            facts.push((l.among("安装", "安裝", "Installed"), fmt::datetime(l, a.installed, s.zone())));
+        }
+        if a.updated > 0 {
+            facts.push((l.among("更新", "更新", "Updated"), fmt::datetime(l, a.updated, s.zone())));
+        }
+    }
+    let y = widgets::info_card(&mut c, t, f, top, &facts);
+    let mut rows: Vec<Row> = Vec::new();
+    let mut acts: Vec<Action> = Vec::new();
+    if from_system {
+        let known = s.app_disabled.as_ref().and_then(|m| m.get(&a.package)).copied().unwrap_or(false);
+        let off = s.app_state_queued.get(&a.package).copied().unwrap_or(known);
+        rows.push(Row::new(l.among("导出安装包", "匯出安裝檔", "Export APK")).icon(PURPLE, Icon::Layers));
+        acts.push(Action::SysAppExport(at));
+        let toggle = if off {
+            l.among("启用应用", "啟用應用", "Enable app")
+        } else {
+            l.among("停用应用", "停用應用", "Disable app")
+        };
+        rows.push(Row::new(toggle).icon(ORANGE, Icon::Shield).trail(Trail::None));
+        acts.push(if off { Action::SysAppEnable(at) } else { Action::SysAppDisable(at) });
+        let said = l.among("系统应用不能在这里卸载", "系統應用不能在這裡卸載", "A system app cannot be uninstalled here");
+        rows.push(Row::new(said).icon(SLATE, Icon::Shield).trail(Trail::None));
+        acts.push(Action::Unavailable(said));
+    } else if a.system {
+        let said = l.among("系统应用不能这样卸载", "系統應用不能這樣卸載", "A system app cannot be uninstalled this way");
+        rows.push(Row::new(said).icon(SLATE, Icon::Shield).trail(Trail::None));
+        acts.push(Action::Unavailable(said));
+    } else {
+        rows.push(
+            Row::new(l.among("卸载应用", "卸載應用", "Uninstall app")).icon(RED, Icon::Wipe).tint(t.pal.danger).trail(Trail::None),
+        );
+        acts.push(Action::DataAppRemove(at));
+    }
+    let actions = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
+    let mut out = hits(&actions.rows, &acts);
+    let mut bottom = actions.bottom;
+    if s.app_confirm.is_some() {
+        let (label, danger) = confirm_label(Confirm::DeleteApp, s);
+        let track = widgets::confirm(&mut c, t, f, bottom + t.m.dp(24.0), label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::DeleteApp) });
+        bottom = track.y + track.h;
+    }
+    Frame::new(t, fit(c, t, bottom), out, title, top)
 }
 
 /// What the home page says beside its entry to the systems: the one that

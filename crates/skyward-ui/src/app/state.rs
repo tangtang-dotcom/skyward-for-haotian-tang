@@ -254,6 +254,20 @@ pub struct State {
     /// The place in `modules` of the module asked to be taken away, whose
     /// swipe to confirm the detail page shows.
     pub module_confirm: Option<usize>,
+    /// 用户应用，读到之前 `None`；`Err` 说明为什么没读到。
+    pub apps: Option<Result<Vec<DataApp>, String>>,
+    /// 详情页显示的用户应用在 `apps` 里的位置。
+    pub app_at: Option<usize>,
+    /// 详情页显示的系统应用在 `sys_apps` 里的位置。
+    pub sys_at: Option<usize>,
+    /// 系统分区里预装的应用，读到之前 `None`。
+    pub sys_apps: Option<Vec<DataApp>>,
+    /// 系统应用的停用状态：包名→是否已停用（true=停用）。
+    pub app_disabled: Option<std::collections::BTreeMap<String, bool>>,
+    /// 刚排队停用/启用的包：包名→要停用(true)还是启用(false)。
+    pub app_state_queued: std::collections::BTreeMap<String, bool>,
+    /// 请求卸载、等滑动确认的应用在 `apps` 里的位置。
+    pub app_confirm: Option<usize>,
     pub fastboot: Fastboot,
     pub erase: Erase,
     pub asked: Asked,
@@ -419,6 +433,13 @@ impl Default for State {
             modules: None,
             module_at: None,
             module_confirm: None,
+            apps: None,
+            app_at: None,
+            sys_at: None,
+            sys_apps: None,
+            app_disabled: None,
+            app_state_queued: std::collections::BTreeMap::new(),
+            app_confirm: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
             asked: Asked::default(),
@@ -472,6 +493,11 @@ impl State {
     /// The modules read for the modules page, or why they could not be.
     pub fn set_modules(&mut self, rows: Result<Vec<ModuleRow>, String>) {
         self.modules = Some(rows);
+    }
+
+    /// 用户应用的列表读到了（或没读到）。
+    pub fn set_apps(&mut self, list: Result<Vec<DataApp>, String>) {
+        self.apps = Some(list);
     }
 
     /// The key of the on-screen keyboard a finger holds down.
