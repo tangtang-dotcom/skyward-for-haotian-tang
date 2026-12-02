@@ -3330,7 +3330,7 @@ impl Pages<'_> {
         skyward_files::make_folders(&folder, ownership)?;
         let r = &self.app.state.record;
         let format = if r.format == 0 { skyward_ui::record::Format::Avi } else { skyward_ui::record::Format::Mp4 };
-        let name = skyward_ui::fmt::record_name_in(unix_ms_now()?, self.app.state.zone(), format.ext());
+        let name = skyward_ui::fmt::record_name_in(unix_ms_now()?, self.app.state.time_zone, format.ext());
         let path = folder.join(&name);
         let file = skyward_files::make_file(&path, ownership)?;
         let settings = skyward_ui::record::Settings::of((w, h), r.scale, r.quality, r.fps).with_format(format);
@@ -3443,6 +3443,21 @@ impl Pages<'_> {
     fn effect(&mut self, fx: Effect, now: u64) -> Result<Vec<Effect>> {
         let cfg = self.cfg;
         match fx {
+            // s17 新 UI 的这些 Effect 暂以空实现接入，保证骨架先可编译；
+            // 壁纸/布局/OTG/多选等随后按完整实现补齐（见 goal）。
+            Effect::PasteMany { .. } => {}
+            Effect::DeleteMany(_) => {}
+            Effect::ReadOtg(_) => {}
+            Effect::ExportLayout => {}
+            Effect::ReadLayouts => {}
+            Effect::ImportLayout { .. } => {}
+            Effect::ExportLayoutTo { .. } => {}
+            Effect::ReadWallpaper => {}
+            Effect::ClearWallpaper => {}
+            Effect::ListWallpapers { .. } => {}
+            Effect::Remember(_) => {}
+            Effect::WlanStatic { .. } => {}
+            Effect::WlanDhcp => {}
             // Leaving is the user's answer to whatever the request
             // still kept in misc asked.
             Effect::Reboot(target) => {
