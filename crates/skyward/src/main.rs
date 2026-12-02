@@ -704,6 +704,45 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         }
         let _ = skyward_sys::set_prop("vendor.haptic.calibrate.done", "1");
         let _ = std::fs::create_dir_all("/mnt/vendor/persist/haptics");
+        // 照原厂 /odm/etc/init/vendor.xiaomi.hardware.vibratorfeature.service.rc 的
+        // late-fs 段：把 cs40l26 的每个 inputN/calibration 校准节点交给 system 且 0666，
+        // 原厂 HAL 才读得到 LRA 校准（f0/q/redc）。skyward 不执行这些 .rc，得自己补。
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for n in 0..=10 {
+                for f in ["redc_stored", "f0_stored", "q_stored"] {
+                    let path = std::path::Path::new(&format!(
+                        "/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/calibration/{f}"
+                    ));
+                    if path.exists() {
+                        let _ = std::os::unix::fs::chown(path, Some(1000), Some(1000));
+                        if let Ok(md) = std::fs::metadata(path) {
+                            let mut perm = md.permissions();
+                            perm.set_mode(0o666);
+                            let _ = std::fs::set_permissions(path, perm);
+                        }
+                    }
+                }
+            }
+            for path in [
+                "/sys/class/qcom-haptics/lra_calibration",
+                "/sys/class/qcom-haptics/lra_impedance",
+                "/sys/class/qcom-haptics/lra_frequency_hz",
+                "/dev/qcom_haptic",
+            ] {
+                if let Ok(md) = std::fs::metadata(path) {
+                    let mut perm = md.permissions();
+                    perm.set_mode(0o666);
+                    let _ = std::fs::set_permissions(path, perm);
+                }
+            }
+            let _ = std::os::unix::fs::chown("/mnt/vendor/persist/haptics", Some(1000), Some(1000));
+            let started = cfg.services.iter().any(|s| s.path.contains("vibratorfeature"));
+            let _ = skyward_sys::kmsg(&format!(
+                "the vibrator HAL is {} in this start's services; its calibration nodes are opened",
+                if started { "listed" } else { "NOT" }
+            ));
+        }
     }
     services::start(&services, libraries.as_deref())?;
     let steps = found.context("make out from the phone's partitions how its keys are used")?;
