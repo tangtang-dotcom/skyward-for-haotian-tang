@@ -58,8 +58,8 @@ pub fn keep(place: Place, lang: Lang) -> String {
 pub fn write_back(place: Place, name: &str, lang: Lang) -> String {
     let path = folder(place).join(name);
     match skyward_install::commands::avbctl::write_back(&path) {
-        Ok(skyward_install::commands::avbctl::Back::Written) => {
-            let _ = skyward_sys::kmsg(&format!("vbmeta written back from {}", path.display()));
+        Ok(index) => {
+            let _ = skyward_sys::kmsg(&format!("vbmeta written back from {} at index {index}", path.display()));
             lang.pick([
                 "已写回并校验，重启后生效。",
                 "已寫回並驗證，重新啟動後生效。",
@@ -67,13 +67,10 @@ pub fn write_back(place: Place, name: &str, lang: Lang) -> String {
             ])
             .to_string()
         }
-        Ok(skyward_install::commands::avbctl::Back::Refused { why }) => {
+        Err(e) => {
+            let why = format!("{e:#}");
             let _ = skyward_sys::kmsg(&format!("vbmeta is not written back from {}: {why}", path.display()));
             refusal(lang, &why)
-        }
-        Err(e) => {
-            let _ = skyward_sys::kmsg(&format!("vbmeta is not written back from {}: {e:#}", path.display()));
-            format!("{}: {e}", lang.pick(["写回失败", "寫回失敗", "It was not written back"]))
         }
     }
 }
@@ -81,22 +78,22 @@ pub fn write_back(place: Place, name: &str, lang: Lang) -> String {
 /// What a refusal reads as on the page: the rollback index's own refusal
 /// names both numbers, and anything else says what could not be read.
 ///
-/// The numbers travel in the refusal as `ROLLBACK <copy> <phone>`, which is
-/// `avbctl`'s to build and this to say: the words a person reads belong to
-/// the page, not to the crate that writes partitions.
+/// `avbctl` builds the refusal as "the copy's rollback index {copy} is below
+/// the slot's own {phone}: …", so the two numbers are read back out of it and
+/// said in the page's own words. The words a person reads belong to the page,
+/// not to the crate that writes partitions.
 fn refusal(lang: Lang, why: &str) -> String {
-    let numbers = why.strip_prefix("ROLLBACK ").and_then(|rest| {
-        let mut parts = rest.split_whitespace();
-        Some((parts.next()?.parse::<u64>().ok()?, parts.next()?.parse::<u64>().ok()?))
-    });
-    match numbers {
-        Some((copy, phone)) => skyward_ui::tr!(
+    fn number_after<'a>(text: &'a str, key: &str) -> Option<u64> {
+        text.split_once(key)?.1.split_whitespace().next()?.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+    }
+    match (number_after(why, "rollback index "), number_after(why, "slot's own ")) {
+        (Some(copy), Some(phone)) => skyward_ui::tr!(
             lang,
             "已拒绝写回：备份的回滚索引 {copy} 低于手机当前的 {phone}。写回它会让手机无法开机，请改用更新的备份。",
             "已拒絕寫回：備份的回滾索引 {copy} 低於手機目前的 {phone}。寫回它會讓手機無法開機，請改用較新的備份。",
             "Not written back: the copy's rollback index {copy} is below the phone's {phone}. Writing it would leave the phone unable to start; use a newer copy."
         ),
-        None => skyward_ui::tr!(
+        _ => skyward_ui::tr!(
             lang,
             "已拒绝写回：无法确认回滚索引。{why}",
             "已拒絕寫回：無法確認回滾索引。{why}",
@@ -152,7 +149,7 @@ fn in_place(place: Place, dir: &Path) -> Result<Vec<VbmetaCopy>, String> {
         let (suffix, made) = skyward_vab::vbmeta::Copy::slot_of(&name)
             .unwrap_or_else(|| (String::new(), meta.mtime()));
         let rollback = match std::fs::read(&path) {
-            Ok(image) => skyward_vab::vbmeta::rollback(&image),
+            Ok(image) => skyward_vab::vbmeta::rollback(&image).map(|r| r.index),
             Err(e) => Err(format!("{e}")),
         };
         if let Err(why) = &rollback {

@@ -42,7 +42,7 @@ use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, ChargeMode, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FsAction, FsRow, Have, Held, ImageCopy, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
-    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, VbmetaCopy, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
+    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
     INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::aod::{AodStyle, Shown, Want};
@@ -580,67 +580,6 @@ fn find_images(app: &mut App, storage: bool, usb: bool) {
     match refused {
         Some(why) => app.set_images(Err(why)),
         None => app.set_images(Ok(found)),
-    }
-}
-
-/// The folder vbmeta copies go in and are found in, in `place`.
-fn vbmeta_folder(place: Place) -> PathBuf {
-    in_place(place, skyward_install::commands::avbctl::KEPT)
-}
-
-/// The vbmeta copies in `place`, each as its own name and header describe it;
-/// a copy whose header will not read is still listed, with the reason.
-fn vbmeta_at(place: Place) -> Result<Vec<VbmetaCopy>, String> {
-    let dir = vbmeta_folder(place);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    };
-    let mut copies = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("img") {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let (suffix, made) = match skyward_vab::vbmeta::Copy::slot_of(&name) {
-            Some((suffix, made)) => (suffix, made),
-            None => (String::new(), meta.mtime()),
-        };
-        let rollback = match fs::read(&path) {
-            Ok(image) => skyward_vab::vbmeta::rollback(&image).map(|r| r.index),
-            Err(e) => Err(format!("{e}")),
-        };
-        if let Err(why) = &rollback {
-            let _ = skyward_sys::kmsg(&format!("the vbmeta copy at {} does not read: {why}", path.display()));
-        }
-        copies.push(VbmetaCopy { place, name, suffix, size: meta.len(), rollback, made });
-    }
-    Ok(copies)
-}
-
-/// The vbmeta copies kept in the places asked, the page showing what is found.
-fn find_vbmeta(app: &mut App, storage: bool, usb: bool) {
-    let mut found: Vec<VbmetaCopy> = Vec::new();
-    let mut refused = None;
-    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb)] {
-        if !look {
-            continue;
-        }
-        match vbmeta_at(place) {
-            Ok(mut there) => found.append(&mut there),
-            Err(why) => refused = Some(why),
-        }
-    }
-    found.sort_by(|a, b| b.made.cmp(&a.made).then_with(|| a.name.cmp(&b.name)));
-    match refused {
-        Some(why) => app.set_vbmeta_copies(Err(why)),
-        None => app.set_vbmeta_copies(Ok(found)),
     }
 }
 
@@ -3717,23 +3656,19 @@ impl Pages<'_> {
                 self.app.refresh();
             }
             Effect::FindVbmeta { storage, usb } => {
-                find_vbmeta(&mut self.app, storage, usb);
+                self.app.set_vbmeta_copies(crate::vbmeta::find(storage, usb));
             }
             Effect::KeepVbmeta(place) => {
-                let dir = vbmeta_folder(place);
-                let done = skyward_install::commands::avbctl::keep(&dir)
-                    .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-                    .map_err(|e| format!("{e:#}"));
-                self.app.vbmeta_kept(done, now);
+                let said = crate::vbmeta::keep(place, self.app.state.lang);
+                self.app.vbmeta_kept(said, now);
                 let (storage, usb) = self.app.vbmeta_places();
-                find_vbmeta(&mut self.app, storage, usb);
+                self.app.set_vbmeta_copies(crate::vbmeta::find(storage, usb));
             }
             Effect::RestoreVbmeta { place, name } => {
-                let path = vbmeta_folder(place).join(&name);
-                let done = skyward_install::commands::avbctl::write_back(&path).map_err(|e| format!("{e:#}"));
-                self.app.vbmeta_restored(done, now);
+                let said = crate::vbmeta::write_back(place, &name, self.app.state.lang);
+                self.app.vbmeta_restored(said, now);
                 let (storage, usb) = self.app.vbmeta_places();
-                find_vbmeta(&mut self.app, storage, usb);
+                self.app.set_vbmeta_copies(crate::vbmeta::find(storage, usb));
             }
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify } => self.back_up(parts, place, compress, verify, now)?,

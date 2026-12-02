@@ -380,7 +380,6 @@ impl App {
                 self.state.avb_pending = Some((verity, verification));
                 self.refresh();
             }
-            // TODO(接入): 留一份当前槽的 vbmeta。
             Action::VbmetaKeep => {
                 let place = self.state.backup_to;
                 if !self.state.place_open(place) {
