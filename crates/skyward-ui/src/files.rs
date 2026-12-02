@@ -478,7 +478,7 @@ fn arrow(c: &mut Canvas, t: &Theme, x: f32, cy: f32, color: Rgba) {
 /// its folder. A path longer than the strip shows its end, as the stock
 /// strip does scrolled to it.
 pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str, order: Option<(&str, Action)>) -> Pinned {
-    strip_with(t, f, top, folder, order, None, None, None, None)
+    strip_with(t, f, top, folder, order, None, None, None, None, false)
 }
 
 /// The same strip, with one more control at the end of the sort row: the file
@@ -499,13 +499,15 @@ pub fn strip_with(
     other: Option<(&str, Action)>,
     // 接在路径末尾的一枚可点胶囊：另一个去得的存储位置（2026-11-24）。
     tail: Option<(&str, Action)>,
+    // 有壁纸时这条 strip 的底要透明，让壁纸透出来（2026-12-03）。
+    wall: bool,
 ) -> Pinned {
     let m = &t.m;
     let p = palette(t);
     // Tall enough for the sort row drawn under the pills.
     let extra = if order.is_some() || find.is_some() || more.is_some() || other.is_some() { SORT_ROW_DP } else { 0.0 };
     let mut c = Canvas::new(m.w, m.dp(STRIP_DP + extra).round() as u32);
-    c.clear(p.page);
+    c.clear(if wall { p.page.with_alpha(0) } else { p.page });
     let below = Path::new(folder).components().filter_map(|part| match part {
         Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
         _ => None,
@@ -792,7 +794,7 @@ mod tests {
         // climbs past the ones it hid.
         assert!(deep.hits.iter().any(|h| matches!(h.action, Action::OpenAncestor(k) if k > 0)), "the hidden part is still climbed to");
         // 另一个存储位置接在路径末尾，同排且可点。
-        let with_tail = strip_with(&t, &f, "内部存储", "/", None, None, None, None, Some(("sdcard", Action::FilesSdCard)));
+        let with_tail = strip_with(&t, &f, "内部存储", "/", None, None, None, None, Some(("sdcard", Action::FilesSdCard)), false);
         assert!(with_tail.hits.iter().any(|h| h.action == Action::FilesSdCard), "the tail is a place to go");
     }
 }

@@ -6163,7 +6163,7 @@ fn listing(
         }
         (None, Ok(entries)) => Some(files::rows(t, f, entries, action, rows_top)),
     };
-    let pinned = Some(files::strip_with(t, f, top, &folder.path, order, extra, find, places_other, tail));
+    let pinned = Some(files::strip_with(t, f, top, &folder.path, order, extra, find, places_other, tail, cx.state.wallpaper_paper.is_some()));
     Frame { bg, rows, pinned, ..Frame::new(t, c, Vec::new(), title, t.m.dp(rows_top)) }
 }
 

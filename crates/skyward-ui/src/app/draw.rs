@@ -1171,18 +1171,19 @@ impl App {
         let strip = frame.pinned.as_ref().map(|p| (p, pinned_top(t, p, offset)));
         shine(out, Group::Page);
         if bar > 0.0 {
+            // 有壁纸时把顶部遮罩减弱，让底下的壁纸透出来（近似"模糊但看得见背景"）；
+            // 没有壁纸仍按原来的实心遮罩。
+            let veil = if self.state.wallpaper_paper.is_some() { bar * 0.55 } else { bar };
             match strip {
-                // The strip under the bar is veiled with it, and the list
-                // thins out below the strip.
-                Some((p, top)) => widgets::strip_mask(out, t, frame.bg, bar, top.round(), top.round() + p.canvas.h as f32),
+                Some((p, top)) => widgets::strip_mask(out, t, frame.bg, veil, top.round(), top.round() + p.canvas.h as f32),
                 None => {
                     let stops = if frame.hero.is_some() { &widgets::ABOUT_BAR_MASK[..] } else { &widgets::BAR_MASK[..] };
-                    widgets::bar_mask(out, t, stops, frame.bg, bar);
+                    widgets::bar_mask(out, t, stops, frame.bg, veil);
                 }
             }
         }
         if let Some((p, top)) = strip {
-            out.put(&p.canvas, top.round() as i32);
+            out.lay(&p.canvas, 0, top.round() as i32, 1.0);
             shine(out, Group::Strip);
         }
         if let Some(d) = &frame.dock {
