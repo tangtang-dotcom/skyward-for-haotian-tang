@@ -1,5 +1,8 @@
 [workspace]
 resolver = "3"
+# 二维码库只作为 path 依赖使用，不纳入 workspace 成员：
+# 避免其自带（缺 use 的）doctest 与 clippy 在 cargo test/clippy --workspace 时拖垮 CI。
+exclude = ["vendor/qrcodegen"]
 members = [
     "crates/skyward",
     "crates/skyward-config",
