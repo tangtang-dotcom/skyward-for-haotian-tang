@@ -2,6 +2,7 @@
 
 #![allow(clippy::collapsible_if)]
 use super::*;
+use crate::tr;
 
 impl App {
     /// Carry out a tapped control.
@@ -9,6 +10,9 @@ impl App {
         let l = self.state.lang;
         match action {
             Action::Open(s) => {
+                if s == Screen::Serve {
+                    self.state.picking = false;
+                }
                 if s == Screen::Search && self.screen() == Screen::Home {
                     // The bar moves up from where it stands unfolded: a
                     // page easing there for the keys gets there at once.
@@ -23,6 +27,57 @@ impl App {
                 return self.arrive_at(s);
             }
             Action::OpenData => return self.open_data(),
+            Action::FetchStart => {
+                let url = self.state.fetch_url.trim().to_string();
+                if url.is_empty() {
+                    self.say(self.state.lang.among("请先输入网址", "請先輸入網址", "Type an address first"), now);
+                } else if self.fetching() {
+                    self.say(self.state.lang.among("已有下载在进行", "已有下載在進行", "A download is under way"), now);
+                } else {
+                    self.state.fetch = Fetch::Running { done: 0, total: None };
+                    return vec![Effect::Fetch(url)];
+                }
+            }
+            Action::FetchStop => {
+                if self.fetching() {
+                    return vec![Effect::StopFetch];
+                }
+            }
+            Action::FetchFromFile => {
+                let at = "/sdcard/Download/link.txt";
+                match std::fs::read_to_string(at) {
+                    Ok(text) => {
+                        let url = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").to_string();
+                        let said = match url.is_empty() {
+                            true => self.state.lang.among("文件里没有链接", "檔案裡沒有連結", "The file holds no link").to_string(),
+                            false => {
+                                self.state.fetch_url = url;
+                                tr!(self.state.lang, "已从文件读入链接", "已從檔案讀入連結", "The link was taken from the file").to_string()
+                            }
+                        };
+                        self.say(&said, now);
+                    }
+                    Err(e) => {
+                        let said = format!("{at}: {e}");
+                        self.say(&said, now);
+                    }
+                }
+                self.dirty = true;
+            }
+            Action::ServeToggle => {
+                let on = !matches!(self.state.serving, Serving::Running { .. });
+                return vec![Effect::Serve(on)];
+            }
+            Action::ServePick => {
+                self.state.picking = true;
+                return self.act(Action::Open(Screen::Files), now);
+            }
+            Action::ServeUseHere => {
+                self.state.picking = false;
+                let mut fx = self.act(Action::Open(Screen::Serve), now);
+                fx.insert(0, Effect::Serve(true));
+                return fx;
+            }
             Action::Skip => {
                 self.leave(true);
                 if self.stack.len() > 1 {
@@ -757,6 +812,7 @@ impl App {
     fn typing(&mut self) -> &mut String {
         match self.screen() {
             Screen::Search => &mut self.state.search,
+            Screen::Fetch => &mut self.state.fetch_url,
             Screen::Decrypt => &mut self.state.code,
             Screen::Rename => &mut self.state.new_name,
             Screen::WlanPassword => &mut self.state.password,
@@ -802,6 +858,8 @@ impl App {
                         return self.act(Action::Open(first.screen), now);
                     }
                 }
+                Screen::Fetch if self.fetching() => return self.act(Action::FetchStop, now),
+                Screen::Fetch => return self.act(Action::FetchStart, now),
                 Screen::Decrypt if self.state.code.is_empty() => self.say(l.pick(texts::toast::ENTER_LOCK), now),
                 Screen::Decrypt => {
                     let code = std::mem::take(&mut self.state.code);

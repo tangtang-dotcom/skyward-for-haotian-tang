@@ -16,6 +16,7 @@ pub mod lang;
 pub mod motion;
 pub mod mp4;
 pub mod pages;
+pub mod progress;
 pub mod record;
 pub mod search;
 pub mod settings;

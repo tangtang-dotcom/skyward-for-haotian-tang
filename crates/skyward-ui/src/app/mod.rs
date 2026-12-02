@@ -225,6 +225,10 @@ pub enum Screen {
     DataAppInfo,
     /// 录屏：开录、停录、暂停，和录成多大、多清楚、多少帧、装进哪种容器。
     Record,
+    /// 无线传输：把文件管理当前文件夹通过局域网 HTTP 提供出去。
+    Serve,
+    /// 在线下载：粘贴网址把文件下到 /sdcard/Download。
+    Fetch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,6 +480,18 @@ pub enum Action {
     RecordPause(bool),
     /// 改录屏页上的一档：分辨率、画质、帧率、容器。
     RecordSetting(RecordSetting),
+    /// 开/关无线传输的文件服务。
+    ServeToggle,
+    /// 选一个文件夹来提供（打开文件管理）。
+    ServePick,
+    /// 就用文件管理当前这个文件夹提供。
+    ServeUseHere,
+    /// 开始从链接下载。
+    FetchStart,
+    /// 停止下载。
+    FetchStop,
+    /// 从 /sdcard/Download/link.txt 读链接。
+    FetchFromFile,
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -741,6 +757,12 @@ pub enum Effect {
     RecordStop,
     /// 停下来，或者接着录。
     RecordPause(bool),
+    /// 开/关文件服务。
+    Serve(bool),
+    /// 从该网址下载到 /sdcard/Download。
+    Fetch(String),
+    /// 停止在线下载。
+    StopFetch,
 }
 
 /// Where a finger came down on the glass, in screen pixels: kept to compare
@@ -1603,6 +1625,11 @@ impl App {
 
     pub fn screen(&self) -> Screen {
         self.top().0
+    }
+
+    /// 在线下载是否进行中：页面据此决定按钮是「开始」还是「停止」。
+    pub fn fetching(&self) -> bool {
+        matches!(self.state.fetch, Fetch::Running { .. })
     }
 
     fn top(&self) -> &(Screen, f32, Focus) {

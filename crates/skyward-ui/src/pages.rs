@@ -1,6 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, DataApp, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, ImageAction, ImageCopy, Install, JobEnd, Keys, Pick, Place, RecordSetting, Region, Rows,
+    Fetch, Serving,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
@@ -121,6 +122,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::SystemApps => system_apps(cx),
         Screen::StoppedApps => stopped_apps(cx),
         Screen::DataAppInfo => data_app_info(cx),
+        Screen::Serve => serve(cx),
+        Screen::Fetch => fetch(cx),
     }
 }
 
@@ -390,6 +393,8 @@ pub fn home(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
         Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
         Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
+        Row::new(l.among("无线传输", "無線傳輸", "Wireless transfer")).icon(BLUE, Icon::Globe),
+        Row::new(l.among("在线下载", "線上／鏈接下載", "Download a link")).icon(BLUE, Icon::Globe),
     ]);
     out.extend(hits(&tools.rows, &[
         Action::Open(Screen::Install),
@@ -397,6 +402,8 @@ pub fn home(cx: &Ctx) -> Frame {
         Action::Open(Screen::Restore),
         Action::Open(Screen::Mount),
         Action::Open(Screen::Decrypt),
+        Action::Open(Screen::Serve),
+        Action::Open(Screen::Fetch),
     ]));
     y = tools.bottom + t.m.card_gap;
     let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
@@ -1503,6 +1510,15 @@ fn share(done: u64, total: u64) -> f32 {
 
 fn percent(share: f32) -> u32 {
     (share * 100.0).floor() as u32
+}
+
+/// A length of bytes in the units the pages speak.
+fn mb(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / (1u64 << 10) as f64),
+        b => format!("{b} B"),
+    }
 }
 
 /// Where an update stands, and the share of its step done when known.
@@ -3273,17 +3289,197 @@ pub fn files(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     // An entry picked to copy or move goes to the folder shown, from the
     // bar held at the bottom.
-    let dock = s.clip.as_ref().map(|clip| {
+    let picking = s.picking.then(|| {
+        let use_here = l.among("用这个文件夹", "用這個資料夾", "Serve this folder");
+        let (canvas, rects) = widgets::dock_bar(t, f, files::page(t), &[use_here]);
+        Dock { canvas, hits: hits(&rects, &[Action::ServeUseHere]) }
+    });
+    let dock = picking.or_else(|| s.clip.as_ref().map(|clip| {
         let go = l.pick(match clip.op {
             FileOp::Copy => texts::files::COPY_HERE,
             FileOp::Move => texts::files::MOVE_HERE,
         });
         let (canvas, rects) = widgets::dock_bar(t, f, files::page(t), &[l.pick(texts::common::CANCEL), go]);
         Dock { canvas, hits: hits(&rects, &[Action::Unpick, Action::Paste]) }
-    });
+    }));
     let button = Some((widgets::Glyph::Terminal, Action::TerminalHere));
     let root = l.pick(texts::files::ROOT);
     Frame { dock, button, ..listing(cx, &s.files, root, None, l.pick(texts::files::NONE), Action::OpenEntry, l.pick(texts::page::FILES)) }
+}
+
+/// The folder the file manager shows, served to a browser on the same
+/// network: the folder, the switch that serves it, and where it is.
+pub fn serve(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let mut y = widgets::section(&mut c, t, f, m.content_top, l.among("传输", "傳輸", "Transfer"));
+    let folder = &s.files.path;
+    let row = Row::new(l.among("文件夹", "資料夾", "Folder"))
+        .icon(BLUE, Icon::Folder)
+        .subtitle(folder)
+        .trail(Trail::Value(l.among("更改", "更改", "Change")));
+    let pick = widgets::list(&mut c, t, f, y, &[row]);
+    out.extend(hits(&pick.rows, &[Action::ServePick]));
+    y = widgets::section(&mut c, t, f, pick.bottom, l.among("服务", "服務", "Server"));
+    let on = matches!(s.serving, Serving::Running { .. });
+    let mut line = Row::new(l.among("启动服务", "啟動服務", "Serve"))
+        .icon(if on { GREEN } else { SLATE }, Icon::Globe)
+        .trail(Trail::Switch(on));
+    if let Serving::Failed(why) = &s.serving {
+        line = line.subtitle(why);
+    }
+    let run = widgets::list(&mut c, t, f, y, &[line]);
+    out.extend(hits(&run.rows, &[Action::ServeToggle]));
+    let below = run.bottom;
+    if let Serving::Running { at, served } = &s.serving {
+        let said = tr!(l, "已应答 {served} 次请求", "已回應 {served} 次請求", "{served} requests answered");
+        // 服务开着但 WLAN 没连上时端口其实没有地址可给别人：照实说，别摆一个空地址。
+        let joined = s.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some();
+        let address = match joined {
+            true => at.clone(),
+            false => tr!(l, "WLAN 未连接，连上后再看地址", "WLAN 未連線，連上後再看位址", "Not joined to Wi-Fi; the address shows once it is"),
+        };
+        widgets::info_card(&mut c, t, f, below + m.card_gap, &[
+            (l.among("地址", "位址", "Address"), address),
+            (l.among("请求", "請求", "Requests"), said),
+        ]);
+    } else {
+        let hint = l.among(
+            "在同一网络下用浏览器打开上面的地址，即可上传或下载这个文件夹里的文件。WLAN 需先连接。",
+            "在同一網路下用瀏覽器開啟上面的位址，即可上傳或下載這個資料夾裡的檔案。Wi-Fi 需先連線。",
+            "Open the address above in a browser on the same network to move files in and out of this folder. Wi-Fi has to be joined first.",
+        );
+        widgets::footnote(&mut c, t, f, below, hint);
+    }
+    Frame::new(t, c, out, l.among("无线传输", "無線傳輸", "Wireless transfer"), m.content_top)
+}
+
+/// A file from an address typed on the page's keyboard: the field and the
+/// button, the way an address too long to type is taken from a file or from
+/// another device through the page served here, and how the download stands.
+pub fn fetch(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
+    // 这一页有二维码和两段说明，英文下会比一屏长：用可滚动的长页，
+    // 否则最后一行会被键盘顶边切掉（2026-11-30）。
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let wide = m.w as f32 - m.margin * 2.0;
+    let floor = t.m.h as f32 - widgets::keyboard_height(t) - m.dp(10.0);
+    let top = m.content_top - m.dp(66.0);
+    let hint = l.among("粘贴或输入完整网址", "貼上或輸入完整網址", "Type or paste a full address");
+    let field = widgets::search_field(&mut c, t, f, m.margin, wide, top + m.dp(24.0), &s.fetch_url, hint);
+    let running = matches!(s.fetch, Fetch::Running { .. });
+    let label = match running {
+        true => l.among("停止下载", "停止下載", "Stop"),
+        false => l.among("开始下载", "開始下載", "Download"),
+    };
+    let (bh, bw) = (m.dp(48.0), m.dp(220.0).min(wide));
+    let mut y = field.field.y + field.field.h + m.dp(26.0);
+    let (bx, by) = ((m.w as f32 - bw) / 2.0, y);
+    c.fill_round_rect(bx, by, bw, bh, bh / 2.0, t.pal.accent);
+    c.text_center(&f.heading, label, bx + bw / 2.0, by + bh / 2.0, m.row_title_px, Rgba::rgb(255, 255, 255));
+    out.push(Hit {
+        rect: Rect::new(bx, by, bw, bh),
+        action: match running { true => Action::FetchStop, false => Action::FetchStart },
+    });
+    y = by + bh + m.dp(16.0);
+    let from_file = l.among(
+        "从 /sdcard/Download/link.txt 读链接",
+        "從 /sdcard/Download/link.txt 讀連結",
+        "Take the link from /sdcard/Download/link.txt",
+    );
+    c.text_center(&f.body, from_file, m.w as f32 / 2.0, y + m.dp(18.0), m.sub_px, t.pal.accent);
+    out.push(Hit { rect: Rect::new(m.margin, y, wide, m.dp(36.0)), action: Action::FetchFromFile });
+    y += m.dp(36.0) + m.dp(10.0);
+    // A link too long for this keyboard can be typed on another device, which
+    // opens a page this recovery serves; the code is where that page is.
+    if let Some(at) = s.fetch_portal.clone() {
+        let how = l.among(
+            "用另一台手机扫这个码，在网页里输入网址，发回来就填进上面的框",
+            "用另一台手機掃這個碼，在網頁裡輸入網址，傳回來就填進上面的框",
+            "Scan this on another device, type the address there, and it fills the field above",
+        );
+        let saved = l.among(
+            "文件保存到 /sdcard/Download，名字取网址里最后一段。",
+            "檔案儲存到 /sdcard/Download，名字取網址裡最後一段。",
+            "Files are saved in /sdcard/Download, named after the last part of the address.",
+        );
+        // 二维码要占多大，由下面还剩多少决定：脚注按宽度折行，行数不定，
+        // 先量出它们要几行，再把码塞进剩下的地方。
+        let wrap_x = m.title_x + m.dp(0.9);
+        let wrap_w = m.w as f32 - wrap_x - m.title_x;
+        let lines = |text: &str| widgets::wrap(&c, &f.value, text, m.sub_px, wrap_w).len() as f32;
+        let below = m.dp(14.0) + (lines(how) + lines(saved)) * m.sub_pitch + m.dp(20.0) + m.dp(20.0);
+        let room = (floor - y - below - m.dp(10.0)).max(m.dp(132.0));
+        let side = m.dp(168.0).min(wide).min(room);
+        let quiet = 3.0f32;
+        if let Ok(code) = qrcodegen::QrCode::encode_text(&at, qrcodegen::QrCodeEcc::Medium) {
+            let n = code.size();
+            let cell = side / (n as f32 + quiet * 2.0);
+            let pad = m.dp(12.0).max(quiet * cell);
+            let board = side + pad * 2.0;
+            let x0 = (m.w as f32 - board) / 2.0;
+            let board_y = y;
+            c.fill_round_rect(x0, board_y, board, board, m.dp(14.0), Rgba::rgb(255, 255, 255));
+            for row in 0..n {
+                for col in 0..n {
+                    if code.get_module(col, row) {
+                        let px = x0 + pad + (col as f32 + quiet) * cell;
+                        let py = board_y + pad + (row as f32 + quiet) * cell;
+                        c.fill_rect(px, py, cell + 0.5, cell + 0.5, Rgba::rgb(12, 12, 16));
+                    }
+                }
+            }
+            y = board_y + board + m.dp(14.0);
+        }
+        y = widgets::footnote(&mut c, t, f, y, how);
+    }
+    // 内容的下沿：脚注会折行、卡片高度也不定，一路接住返回值。
+    let bottom = match &s.fetch {
+        Fetch::Idle => {
+            let how = l.among(
+                "文件保存到 /sdcard/Download，名字取网址里最后一段。",
+                "檔案儲存到 /sdcard/Download，名字取網址裡最後一段。",
+                "Files are saved in /sdcard/Download, named after the last part of the address.",
+            );
+            widgets::footnote(&mut c, t, f, y, how)
+        }
+        Fetch::Running { done, total } => {
+            let share = total.map(|t| (*done as f32 / (t.max(1) as f32)).clamp(0.0, 1.0));
+            let detail = match (total, share) {
+                (Some(total), Some(share)) => {
+                    let (done_s, total_s, pct) = (mb(*done), mb(*total), percent(share));
+                    tr!(l, "{done_s} / {total_s}（{pct}%）", "{done_s} / {total_s}（{pct}%）", "{done_s} of {total_s} ({pct}%)")
+                }
+                _ => mb(*done),
+            };
+            widgets::progress_card(&mut c, t, f, y, l.among("正在下载", "正在下載", "Downloading"), &detail, share)
+        }
+        Fetch::Done { path, bytes } => {
+            let (where_to, size_s) = (path.clone(), mb(*bytes));
+            let detail = tr!(l, "已保存 {where_to}（{size_s}）", "已儲存 {where_to}（{size_s}）", "Saved {where_to} ({size_s})");
+            widgets::info_card(&mut c, t, f, y, &[(l.among("完成", "完成", "Done"), detail)])
+        }
+        Fetch::Failed(why) => {
+            widgets::info_card(&mut c, t, f, y, &[(l.among("失败", "失敗", "Failed"), why.clone())])
+        }
+        Fetch::Stopped => {
+            widgets::info_card(&mut c, t, f, y, &[(l.among("已停止", "已停止", "Stopped"), String::new())])
+        }
+    };
+    let title = l.among("网络下载", "網路下載", "Download");
+    let enter = match running {
+        true => l.among("停止下载", "停止下載", "Stop"),
+        false => l.among("开始下载", "開始下載", "Download"),
+    };
+    keyboard_hits(&mut c, t, f, s, enter, &mut out);
+    if let Some(rect) = field.clear {
+        out.push(Hit { rect, action: Action::ClearSearch });
+    }
+    Frame { header: false, caret: Some(field.caret), ..Frame::new(t, fit(c, t, bottom), out, title, 0.0) }
 }
 
 /// A place's folders and the files in them that can be installed, to

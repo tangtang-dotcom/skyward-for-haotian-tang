@@ -371,6 +371,41 @@ pub struct State {
     pub image_action: ImageAction,
     /// 录屏：录没录、录了多久、录成多大、停在哪（原 s17 `record`，2026-11-21）。
     pub record: Record,
+    /// 无线传输文件服务。
+    pub serving: Serving,
+    /// 是否正在为「服务」挑一个文件夹。
+    pub picking: bool,
+    /// 在线下载页输入的网址。
+    pub fetch_url: String,
+    /// 在线下载状态。
+    pub fetch: Fetch,
+    /// 二维码门户地址（另一台设备打开它提交链接），没有则不显示二维码。
+    pub fetch_portal: Option<String>,
+}
+
+/// 提供给同网设备的文件夹：没开 / 开了在哪 / 为什么开不了。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Serving {
+    #[default]
+    Off,
+    Running {
+        /// 同网浏览器打开的地址。
+        at: String,
+        /// 已应答的请求数，页面用它表示服务活着。
+        served: u64,
+    },
+    Failed(String),
+}
+
+/// 在线下载的状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Fetch {
+    #[default]
+    Idle,
+    Running { done: u64, total: Option<u64> },
+    Done { path: String, bytes: u64 },
+    Failed(String),
+    Stopped,
 }
 
 impl Default for State {
@@ -488,6 +523,11 @@ impl Default for State {
             image_pick: None,
             image_action: ImageAction::Restore,
             record: Record::default(),
+            serving: Serving::Off,
+            picking: false,
+            fetch_url: String::new(),
+            fetch: Fetch::Idle,
+            fetch_portal: None,
         }
     }
 }

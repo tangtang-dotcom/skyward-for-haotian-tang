@@ -4,6 +4,7 @@ use crate::charge;
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
+use crate::fetch;
 use crate::haptics::Haptics;
 use crate::relabel;
 use crate::input::{monotonic_ms, Event, Inputs};
@@ -1366,6 +1367,12 @@ struct Pages<'a> {
     /// Asking the update server, and downloading the full package.
     checker: Option<updates::Worker>,
     downloader: Option<updates::Worker>,
+    /// 无线传输文件服务，开着时 Some。
+    serving: Option<crate::fileserve::Server>,
+    /// 在线下载的工作线程。
+    fetcher: Option<fetch::Worker>,
+    /// 二维码门户服务。
+    portal: Option<crate::portal::Portal>,
     /// Asking GitHub for Skyward's newest release, and updating to it.
     skyward_checker: Option<updates::Worker>,
     skyward_updater: Option<updates::Worker>,
@@ -1610,6 +1617,9 @@ impl<'a> Pages<'a> {
             scanned_at: Instant::now(),
             checker: None,
             downloader: None,
+            serving: None,
+            fetcher: None,
+            portal: None,
             skyward_checker: None,
             skyward_updater: None,
             shell: None,
@@ -1808,6 +1818,7 @@ impl<'a> Pages<'a> {
         self.wlan_told()?;
         self.keep_settings(now)?;
         self.updates_told(now)?;
+        self.fetch_told()?;
         self.skyward_told(now)?;
         self.decrypt_told(now)?;
         self.shell_told()?;
@@ -2968,6 +2979,97 @@ impl Pages<'_> {
         Ok((rec, name, spec))
     }
 
+    /// 开/关文件服务：把文件管理当前文件夹通过局域网 HTTP 提供出去。
+    fn serve(&mut self, on: bool) -> Result<()> {
+        if !on {
+            self.serving = None;
+            self.app.state.serving = skyward_ui::app::Serving::Off;
+            self.app.refresh();
+            return Ok(());
+        }
+        let folder = std::path::PathBuf::from(&self.app.state.files.path);
+        let joined = self.app.state.wlan.as_ref()
+            .and_then(|w| w.joined.as_ref())
+            .and_then(|j| match &j.stage {
+                Joining::Connected(link) => Some(link.address.to_string()),
+                _ => None,
+            });
+        let at = match &joined {
+            Some(ip) => format!("http://{ip}:{}/", crate::fileserve::PORT),
+            None => format!("http://<phone>:{}/", crate::fileserve::PORT),
+        };
+        match crate::fileserve::Server::start(folder) {
+            Ok(server) => {
+                self.app.state.serving = skyward_ui::app::Serving::Running { at, served: 0 };
+                self.serving = Some(server);
+            }
+            Err(e) => self.app.state.serving = skyward_ui::app::Serving::Failed(format!("{e:#}")),
+        }
+        self.app.refresh();
+        Ok(())
+    }
+
+    /// 在线下载的进度、二维码门户，以及文件服务已应答的请求数。
+    fn fetch_told(&mut self) -> Result<()> {
+        // 下载进度与结束。
+        if let Some(worker) = &self.fetcher {
+            let (done, total) = worker.progress();
+            if matches!(self.app.state.fetch, skyward_ui::app::Fetch::Running { .. }) {
+                self.app.state.fetch = skyward_ui::app::Fetch::Running { done, total };
+                self.app.refresh();
+            }
+            if let Some(end) = worker.ended() {
+                let ended = match end {
+                    fetch::Ended::Done { path, bytes } => skyward_ui::app::Fetch::Done { path: path.display().to_string(), bytes },
+                    fetch::Ended::Failed(why) => skyward_ui::app::Fetch::Failed(why),
+                    fetch::Ended::Stopped => skyward_ui::app::Fetch::Stopped,
+                };
+                skyward_sys::kmsg(&format!("the download ended: {ended:?}"))?;
+                self.app.state.fetch = ended;
+                self.app.refresh();
+                self.fetcher = None;
+            }
+        }
+        // 二维码门户：Fetch 页 + 已连网时开着，否则关掉。
+        let joined = self.app.state.wlan.as_ref()
+            .and_then(|w| w.joined.as_ref())
+            .and_then(|j| match &j.stage {
+                Joining::Connected(link) => Some(link.address.to_string()),
+                _ => None,
+            });
+        match (self.portal.is_some(), self.app.screen(), joined) {
+            (false, Screen::Fetch, Some(ip)) => match crate::portal::Portal::start(&ip) {
+                Ok(portal) => {
+                    skyward_sys::kmsg(&format!("the page for a link is at {}", portal.url()))?;
+                    self.app.state.fetch_portal = Some(portal.url().to_string());
+                    self.portal = Some(portal);
+                }
+                Err(e) => skyward_sys::kmsg(&format!("the page for a link is not served: {e:#}"))?,
+            },
+            (true, screen, joined) if screen != Screen::Fetch || joined.is_none() => {
+                self.portal = None;
+                self.app.state.fetch_portal = None;
+            }
+            _ => {}
+        }
+        if let Some(portal) = &self.portal
+            && let Some(url) = portal.take()
+        {
+            skyward_sys::kmsg("the link was taken from the page another device opened")?;
+            self.app.state.fetch_url = url;
+            self.app.refresh();
+        }
+        // 已应答请求数。
+        let served_now = self.serving.as_ref().map(|s| s.served());
+        if let (Some(count), skyward_ui::app::Serving::Running { served, .. }) = (served_now, &mut self.app.state.serving)
+            && *served != count
+        {
+            *served = count;
+            self.app.refresh();
+        }
+        Ok(())
+    }
+
     fn effect(&mut self, fx: Effect, now: u64) -> Result<Vec<Effect>> {
         let cfg = self.cfg;
         match fx {
@@ -3272,6 +3374,14 @@ impl Pages<'_> {
             Effect::CheckUpdate => self.check_update()?,
             Effect::Download(release) => self.download(release, now)?,
             Effect::StopDownload => self.downloader.as_ref().context("there is no download to stop")?.stop(),
+            Effect::Serve(on) => self.serve(on)?,
+            Effect::Fetch(url) => {
+                ensure!(self.fetcher.is_none(), "a download is under way already");
+                let name = fetch::name_of(&url);
+                let path = std::path::Path::new(skyward_crypto::data::SDCARD).join("Download").join(&name);
+                self.fetcher = Some(fetch::Worker::start(url, path, self.servers.clone())?);
+            }
+            Effect::StopFetch => self.fetcher.as_ref().context("there is no download to stop")?.stop(),
             Effect::CheckSkyward => {
                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
                 let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
