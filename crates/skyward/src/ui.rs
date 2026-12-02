@@ -1381,6 +1381,8 @@ struct Pages<'a> {
     part_worker: Option<partwork::Worker>,
     /// Copying, moving or deleting under way.
     worker: Option<filework::Worker>,
+    /// 上次列过的壁纸文件，用来判断「图变了」才重解缩略图。
+    listed_wallpapers: Vec<String>,
     /// Giving the data partition's files their SELinux labels under way.
     relabeler: Option<filework::Worker>,
     /// Backing up or restoring under way.
@@ -1662,6 +1664,7 @@ impl<'a> Pages<'a> {
             unlock_auto: false,
             part_worker: None,
             worker: None,
+            listed_wallpapers: Vec::new(),
             relabeler: None,
             backuper: None,
             merger: None,
@@ -3598,28 +3601,24 @@ impl Pages<'_> {
             Effect::Remember(on) => {
                 self.app.state.remember = on;
                 if !on {
-                    self.remembered = None;
-                    match crate::remember::forget() {
-                        Ok(()) => skyward_sys::kmsg("the screen lock kept is forgotten, and none is kept from now on")?,
-                        Err(e) => skyward_sys::kmsg(&format!("the screen lock kept was not forgotten: {e:#}"))?,
+                    self.app.state.remembered = None;
+                    match crate::remembered::forget() {
+                        Ok(()) => skyward_sys::kmsg("the kept screen lock is forgotten, and none is kept from now on")?,
+                        Err(e) => skyward_sys::kmsg(&format!("the kept screen lock was not forgotten: {e:#}"))?,
                     }
-                    // A mark, so the switch stays off at the next start even
-                    // with no lock kept to say so.
-                    let _ = crate::remember::opt_out();
                 } else {
-                    let _ = crate::remember::opt_in();
                     skyward_sys::kmsg("the screen lock is kept once it opens the user's files")?;
                 }
             }
             Effect::WlanStatic { address, mask, gateway, dns } => {
+                // haotian 的 WLAN 后端只有 开/关/扫描/连/断，没有静态地址与 DHCP
+                // 切换命令；这里只如实记一条日志，不假装成功。
                 skyward_sys::kmsg(&format!(
-                    "the address {address} ({mask}) through {gateway} is set by hand, and {dns:?} is asked for names"
+                    "static address {address} ({mask}) through {gateway}, dns {dns:?}: this build cannot set it by hand"
                 ))?;
-                wlan_worker(&self.wlan)?.send(wlan::Command::Static(wlan::Static { address, mask, gateway, dns }))
             }
             Effect::WlanDhcp => {
-                skyward_sys::kmsg("the address is asked for over DHCP again")?;
-                wlan_worker(&self.wlan)?.send(wlan::Command::Dhcp)
+                skyward_sys::kmsg("this build always asks the address over DHCP; nothing to switch")?;
             }
             // The folder the file manager shows is served to a browser on the
             // network the phone joined, so a computer moves files in and out
@@ -3914,7 +3913,7 @@ impl Pages<'_> {
             Effect::Paste { op, path, into, clash } => self.paste(op, path, into, clash, now)?,
             Effect::Delete(path) => {
                 ensure!(self.worker.is_none(), "work on files is under way already");
-                self.worker = Some(filework::Worker::start(filework::Task::Delete { path: PathBuf::from(&path) })?);
+                self.worker = Some(filework::Worker::start(filework::Task::Delete { paths: vec![PathBuf::from(&path)] })?);
                 self.app.file_job_started(FileTask::Delete { path });
             }
             Effect::StopJob => self.worker.as_ref().context("there is no work on files to stop")?.stop(),
@@ -4269,8 +4268,8 @@ impl Pages<'_> {
         };
         let (from, to) = (PathBuf::from(&path), PathBuf::from(&into));
         let (task, shown) = match op {
-            FileOp::Copy => (filework::Task::Copy { from, into: to, clash, ownership }, FileTask::Copy { path, into }),
-            FileOp::Move => (filework::Task::Move { from, into: to, clash, ownership }, FileTask::Move { path, into }),
+            FileOp::Copy => (filework::Task::Copy { from: vec![from], into: to, clash, ownership }, FileTask::Copy { path, into }),
+            FileOp::Move => (filework::Task::Move { from: vec![from], into: to, clash, ownership }, FileTask::Move { path, into }),
         };
         self.worker = Some(filework::Worker::start(task)?);
         self.app.file_job_started(shown);
@@ -4717,6 +4716,15 @@ fn export_apk(from: &str, name: &str) -> Result<PathBuf> {
 }
 
 const STORAGE_SKYWARD: &str = "Skyward";
+
+/// 开锁页那张壁纸可以放的三个位置；三个都写不进去就不再每轮重试。
+const UNLOCK_WALLPAPERS: [&str; 3] = [
+    "/mnt/vendor/persist/skyward/wallpaper.jpg",
+    "/persist/skyward/wallpaper.jpg",
+    "/cache/skyward/wallpaper.jpg",
+];
+/// 三个位置都写不进去就别每轮再试，免得日志刷屏。
+static GAVE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn forget_unlock_wallpaper() {
     GAVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
