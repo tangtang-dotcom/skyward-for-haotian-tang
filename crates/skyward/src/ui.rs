@@ -1269,6 +1269,19 @@ fn job_end(end: filework::End) -> JobEnd {
 pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
     let mut pages = Pages::open(cfg, programs, font, mono, request, start, dump)?;
     pages.begin()?;
+    // 开机恢复上次选的壁纸：keep_for_unlock 会把图存在 persist 的副本里；
+    // 从这里读，不依赖 sdcard 是否已挂载、也不依赖设置里的原始 /sdcard 路径。
+    if let Some(p) = [
+        "/mnt/vendor/persist/skyward/wallpaper.jpg",
+        "/persist/skyward/wallpaper.jpg",
+        "/cache/skyward/wallpaper.jpg",
+    ]
+    .iter()
+    .find(|p| std::path::Path::new(p).exists())
+    {
+        pages.app.state.wallpaper_file = Some((*p).to_string());
+        let _ = pages.effect(Effect::ReadWallpaper, 0);
+    }
     // The phone sleeps while its screen is off and nothing needs it awake.
     let sleeper = Sleeper::start()?;
     // A uevent may be a charger or a computer attached or taken away: the
@@ -3229,8 +3242,13 @@ impl Pages<'_> {
                 }
                 Incoming::Input(Event::Touch(t, at)) => {
                     let mut fx = self.app.touch(t, &self.fonts, at);
-                    // 触摸震动：任何一次真正产生效果的触摸都补一下马达（页面测试不到 ws 层）。
-                    if self.app.state.vibrate && !fx.is_empty() && !fx.iter().any(|e| matches!(e, Effect::Haptic)) {
+                    // 触摸震动：抬手（点按/结束滑动）都补一下马达；Move 不震，避免拖动时连震。
+                    // 返回手势自身已带 Haptic，这里 any() 去重，不会震两下。
+                    let released = matches!(t, skyward_ui::app::Touch::Up);
+                    if self.app.state.vibrate
+                        && (released || !fx.is_empty())
+                        && !fx.iter().any(|e| matches!(e, Effect::Haptic))
+                    {
                         fx.insert(0, Effect::Haptic);
                     }
                     fx
