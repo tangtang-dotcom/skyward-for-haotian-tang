@@ -494,6 +494,9 @@ impl App {
                     if let Some(p) = &mut self.row_press {
                         p.lift(now);
                     }
+                    if self.state.vibrate {
+                        fx.push(Effect::Haptic);
+                    }
                     fx.extend(self.act(a, now));
                 }
                 Drag::Press { x, y, action: None, .. } if self.screen() == Screen::Editor => self.place_caret(f, x, y + scroll),

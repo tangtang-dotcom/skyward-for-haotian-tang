@@ -14,7 +14,7 @@ use skyward_binder::parcel::Parcel;
 use skyward_binder::service;
 use skyward_binder::status;
 
-/// The interface the service serves, and the name it registers under.
+/// The interface the service serves, and the names it may register under.
 pub const INTERFACE: &str = "android.hardware.vibrator.IVibrator";
 pub const NAME: &str = "android.hardware.vibrator.IVibrator/default";
 /// Xiaomi registers a second instance under this name; tried if default is absent.
@@ -23,8 +23,7 @@ pub const ALSO: &str = "android.hardware.vibrator.IVibrator/vibratorfeature";
 // The interface's methods, numbered in the order it declares them:
 // getCapabilities, off, on, perform.
 const PERFORM: u32 = 4;
-// AIDL fixes getInterfaceVersion to the last transaction; its reply has the
-// version int, which tells us whether perform takes an EffectStrength.
+// AIDL fixes getInterfaceVersion to the last transaction.
 const GET_INTERFACE_VERSION: u32 = 0x00ff_ffff;
 
 // The predefined effects the system knows, by the number the interface takes.
@@ -33,14 +32,13 @@ const EFFECT_TICK: i32 = 2;
 
 // The strengths a predefined effect can be asked for.
 const STRENGTH_LIGHT: i32 = 0;
-const STRENGTH_MEDIUM: i32 = 1;
 const STRENGTH_STRONG: i32 = 2;
 
 /// -2 = not read yet, -1 = the service answered something else/older.
 const VERSION_UNKNOWN: i32 = -2;
 
-/// Said once when the service is asked for and is not there.
-static SAID_MISSING: AtomicBool = AtomicBool::new(false);
+/// Said once when a registered service refuses the call (real HAL failure).
+static SAID_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// The phone's own vibrator service, reached over the hardware binder.
 pub struct Vibrator {
@@ -49,8 +47,7 @@ pub struct Vibrator {
 }
 
 impl Vibrator {
-    /// Open the binder the phone's services register with. Fails only when
-    /// there is none; the vibrator service itself may still be starting.
+    /// Open the binder the phone's services register with.
     pub fn open() -> Result<Vibrator> {
         match Binder::open() {
             Ok(binder) => Ok(Vibrator { binder, version: AtomicI32::new(VERSION_UNKNOWN) }),
@@ -63,9 +60,10 @@ impl Vibrator {
 
     /// Ask the service to play a predefined effect at the given strength.
     ///
-    /// The AIDL `perform` grew an `EffectStrength` argument in v2, so the
-    /// number of arguments depends on the version the HAL implements. We ask
-    /// the service for its version once and lay the parcel out to match.
+    /// The AIDL `perform` grew an `EffectStrength` argument in v2, so the args
+    /// depend on the version the HAL implements, and some vendor builds do not
+    /// answer getInterfaceVersion at all. We therefore try the argument shapes
+    /// in a sensible order and keep the first that the service accepts.
     fn perform(&self, effect: i32, strength: i32) -> Result<()> {
         let outcome = (|| -> Result<()> {
             let mut found = None;
@@ -77,7 +75,7 @@ impl Vibrator {
             }
             let handle = match found {
                 Some(handle) => handle,
-                None => anyhow::bail!("the vibrator service ({NAME} or {ALSO}) is not registered"),
+                None => anyhow::bail!("the vibrator service is not registered"),
             };
             let mut version = self.version.load(Ordering::Relaxed);
             if version == VERSION_UNKNOWN {
@@ -93,22 +91,39 @@ impl Vibrator {
                 }
                 self.version.store(version, Ordering::Relaxed);
             }
-            let mut parcel = Parcel::call(INTERFACE);
-            parcel.i32(effect);
-            if version >= 2 || version < 0 {
-                parcel.i32(strength); // v2+: perform(Effect, EffectStrength, callback)
+            // v2+ takes (Effect, EffectStrength, callback); v1 takes (Effect, callback).
+            let orders: [bool; 2] = if version == 1 { [false, true] } else { [true, false] };
+            let mut last = String::from("no argument shape was accepted");
+            for with_strength in orders {
+                let mut parcel = Parcel::call(INTERFACE);
+                parcel.i32(effect);
+                if with_strength {
+                    parcel.i32(strength);
+                }
+                parcel.no_object(); // a click wants no callback
+                match handle.transact(PERFORM, &parcel) {
+                    Ok(reply) => {
+                        let mut read = reply.read();
+                        match status::ok(&mut read) {
+                            Ok(()) => {
+                                let _ = read.i32(); // the effect's result
+                                return Ok(());
+                            }
+                            Err(e) => last = format!("the service refused it: {e:#}"),
+                        }
+                    }
+                    Err(e) => last = format!("the driver refused it: {e:#}"),
+                }
             }
-            parcel.no_object(); // a click wants no callback
-            let reply = handle.transact(PERFORM, &parcel).context("ask the vibrator to perform")?;
-            let mut read = reply.read();
-            status::ok(&mut read).context("the vibrator refused the effect")?;
-            let _ = read.i32(); // the effect's result
-            Ok(())
+            anyhow::bail!("{last}")
         })();
-        if let Err(e) = &outcome
-            && !SAID_MISSING.swap(true, Ordering::Relaxed)
-        {
-            let _ = skyward_sys::kmsg(&format!("vibrator: HAL call failed, the motor's own click plays instead: {e:#}"));
+        if let Err(e) = &outcome {
+            let s = format!("{e:#}");
+            // Registration lags ~30 s after boot; only a real HAL failure past
+            // that is worth one line in the log.
+            if !s.contains("not registered") && !SAID_FAILED.swap(true, Ordering::Relaxed) {
+                let _ = skyward_sys::kmsg(&format!("vibrator: HAL call failed, the motor's own click plays instead: {s}"));
+            }
         }
         outcome
     }
