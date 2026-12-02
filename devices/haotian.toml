@@ -220,6 +220,8 @@ groups = ["vendor_thales_weaver", "system", "drmrpc"]
 path = "/vendor/bin/hw/android.hardware.boot-service.qti"
 libraries = ["/system/lib64", "/vendor/lib64"]
 ready_service = "android.hardware.boot.IBootControl/default"
+user = "root"
+groups = ["root"]
 
 # The phone's own vibrator HAL: it drives the motor through libaachaptics with
 # the motor's calibration, so a click is the system's tuned waveform rather

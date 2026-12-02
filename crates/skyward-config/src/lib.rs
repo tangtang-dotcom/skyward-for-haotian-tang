@@ -936,8 +936,8 @@ mod tests {
             assert_eq!(s.libraries[..2], ["/system/lib64", "/vendor/lib64"], "{} loads the recovery's own libraries first", s.path);
             assert_eq!(s.ready_hardware_service, None, "{} is of the newer kind", s.path);
         }
-        let [post_boot, listeners, mink, opener, keymint, gatekeeper, element, omapi, weaver, boot] = &cfg.services[..] else {
-            panic!("ten programs")
+        let [post_boot, listeners, mink, opener, keymint, gatekeeper, element, omapi, weaver, boot, _vibrator] = &cfg.services[..] else {
+            panic!("eleven programs")
         };
         assert!(post_boot.oneshot, "the system's own settings for after start are made once");
         assert_eq!(post_boot.args, ["/vendor/bin/init.kernel.post_boot.sh"]);
