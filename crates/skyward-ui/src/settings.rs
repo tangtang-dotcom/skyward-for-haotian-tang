@@ -95,6 +95,22 @@ pub struct Settings {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// 双击亮屏 / AOD 常亮 / 触控唤醒 / 触控休眠 / 显示密码 / 双系统 / 更新服务器：
+    /// 这些以前没进设置，重启就回到默认（2026-12-03 补）。Option 保留旧文件/默认。
+    #[serde(default)]
+    pub double_tap: Option<bool>,
+    #[serde(default)]
+    pub always_on: Option<bool>,
+    #[serde(default)]
+    pub panel_taps: Option<bool>,
+    #[serde(default)]
+    pub panel_dozes: Option<bool>,
+    #[serde(default)]
+    pub show_password: Option<bool>,
+    #[serde(default)]
+    pub dual_boot: Option<bool>,
+    #[serde(default)]
+    pub update_server: Option<bool>,
     /// How fast the phone is let to charge, by the name of its step.
     pub charge_mode: String,
     /// Step the charge down when the battery gets warmer than the limit.
@@ -272,6 +288,13 @@ impl Settings {
             wlan_keep: state.wlan_keep,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
+            double_tap: Some(state.double_tap),
+            always_on: Some(state.always_on),
+            panel_taps: Some(state.panel_taps),
+            panel_dozes: Some(state.panel_dozes),
+            show_password: Some(state.show_password),
+            dual_boot: Some(state.dual_boot),
+            update_server: Some(state.update_server),
             charge_mode: state.charge_mode.name().to_string(),
             thermal_guard: state.thermal_guard,
             auto_root: state.auto_root.name().to_string(),
@@ -404,6 +427,13 @@ icon_color: section.icon_color.map(|(r, g, b)| [r, g, b]),
             state.vibration = self.vibration;
         }
         state.file_transfer = self.file_transfer;
+        if let Some(v) = self.double_tap { state.double_tap = v; }
+        if let Some(v) = self.always_on { state.always_on = v; }
+        if let Some(v) = self.panel_taps { state.panel_taps = v; }
+        if let Some(v) = self.panel_dozes { state.panel_dozes = v; }
+        if let Some(v) = self.show_password { state.show_password = v; }
+        if let Some(v) = self.dual_boot { state.dual_boot = v; }
+        if let Some(v) = self.update_server { state.update_server = v; }
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
         state.backup = picked(&self.backup.parts, &PARTS);
