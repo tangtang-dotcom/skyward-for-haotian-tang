@@ -96,7 +96,6 @@ pub use systems::*;
 pub use terminal::*;
 pub use tiles::*;
 pub use update::*;
-pub use vbmeta::*;
 pub use wipe::*;
 pub use wlan::*;
 

@@ -34,6 +34,8 @@ png = "0.17.16"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 # JPEG 解码（头像/壁纸用 zune-jpeg）。
 zune-jpeg = "0.5.15"
+# 拼音解码器把词典写进一个临时目录。
+tempfile = "3.27.0"
 # The settings are kept between starts as a JSON file.
 serde = { workspace = true }
 serde_json = "1.0.154"
