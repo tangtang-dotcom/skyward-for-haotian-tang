@@ -736,3 +736,160 @@ mod tests {
     // -- what the pages and the installer use -------------------------------
 
 }
+
+// ---------------------------------------------------------------------------
+// What the recovery's own page asks for: the same image, read and turned, and
+// kept as a copy that outlives a start, without the command line.
+// ---------------------------------------------------------------------------
+
+/// One of the two checks verified boot makes in the slot the phone runs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    Verity,
+    Verification,
+}
+
+impl Switch {
+    fn check(self) -> Check {
+        match self {
+            Switch::Verity => Check::Verity,
+            Switch::Verification => Check::Verification,
+        }
+    }
+}
+
+/// Where a vbmeta image's rollback index lies in its header, big-endian.
+const ROLLBACK_AT: usize = 112;
+
+/// The slot the phone runs from, and whether its bootloader is locked.
+fn here() -> (String, bool) {
+    let suffix = skyward_sys::prop("ro.boot.slot_suffix").unwrap_or_default();
+    let locked = skyward_sys::prop("ro.boot.vbmeta.device_state").as_deref() == Some("locked");
+    (suffix, locked)
+}
+
+/// The phone the page works on: the folder its partitions are named in, the
+/// suffix of the slot it runs from, whether its bootloader is locked, and
+/// whether it has two slots at all.
+fn phone_of<'a>(suffix: &'a str, locked: bool) -> Phone<'a> {
+    Phone { by_name: Path::new(skyward_block::BY_NAME), suffix, locked, ab: two_slots(suffix) }
+}
+
+/// Whether `which` is on in the slot the phone runs from.
+pub fn read(which: Switch) -> anyhow::Result<bool> {
+    let (suffix, locked) = here();
+    is_on(&phone_of(&suffix, locked), which.check()).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Turns `which` on or off in the slot the phone runs from, as the page asked.
+pub fn turn(which: Switch, on: bool) -> anyhow::Result<()> {
+    let (suffix, locked) = here();
+    anyhow::ensure!(
+        !locked,
+        "the bootloader is locked, and a locked bootloader does not start a slot whose vbmeta image has been changed"
+    );
+    set(&phone_of(&suffix, locked), which.check(), on).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The rollback index a vbmeta header carries.
+fn rollback_of(header: &[u8]) -> u64 {
+    u64::from_be_bytes(header[ROLLBACK_AT..ROLLBACK_AT + 8].try_into().expect("eight bytes"))
+}
+
+/// How long the vbmeta image is: its header, then the blocks the header sizes.
+fn image_len(header: &[u8]) -> u64 {
+    let auth = u64::from_be_bytes(header[12..20].try_into().expect("eight bytes"));
+    let aux = u64::from_be_bytes(header[20..28].try_into().expect("eight bytes"));
+    HEADER_LEN as u64 + auth + aux
+}
+
+/// The slot's whole vbmeta image, read as it lies.
+fn dump() -> anyhow::Result<Vec<u8>> {
+    let (suffix, _) = here();
+    let located = top_level(Path::new(skyward_block::BY_NAME), &suffix).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut file = File::open(&located.path).map_err(|e| about(&located.path, e))?;
+    let head = header(&mut file, &located.path, located.at).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let whole = image_len(&head) as usize;
+    let mut bytes = vec![0u8; whole];
+    file.seek(SeekFrom::Start(located.at)).and_then(|_| file.read_exact(&mut bytes)).map_err(|e| about(&located.path, e))?;
+    Ok(bytes)
+}
+
+/// Writes `bytes` back over the slot's image, refusing one whose rollback
+/// index is below the slot's own. Answers with the index written.
+fn restore_image(bytes: &[u8]) -> anyhow::Result<u64> {
+    let (suffix, _) = here();
+    let located = top_level(Path::new(skyward_block::BY_NAME), &suffix).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let copy_index = rollback_of(bytes);
+    let mut file = OpenOptions::new().read(true).write(true).open(&located.path).map_err(|e| about(&located.path, e))?;
+    let head = header(&mut file, &located.path, located.at).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let now = rollback_of(&head);
+    anyhow::ensure!(
+        copy_index >= now,
+        "the copy's rollback index {copy_index} is below the slot's own {now}: a bootloader does not start a slot that has been rolled back"
+    );
+    file.seek(SeekFrom::Start(located.at))
+        .and_then(|_| file.write_all(bytes))
+        .and_then(|()| file.sync_all())
+        .map_err(|e| about(&located.path, e))?;
+    Ok(copy_index)
+}
+
+/// Where the copies kept for the page live, under the top of a place.
+pub const KEPT: &str = "Skyward/vbmeta";
+
+/// What a copy's name says: the slot it was read from and when it was kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub suffix: String,
+    pub made: i64,
+}
+
+/// Reads the slot and the second out of a name like `vbmeta_a-1762486400.img`.
+pub fn slot_of(name: &str) -> Option<Named> {
+    let stem = name.strip_suffix(".img")?;
+    let (head, stamp) = stem.rsplit_once('-')?;
+    let made: i64 = stamp.parse().ok()?;
+    let slot = head.strip_prefix("vbmeta")?;
+    if !matches!(slot, "" | "_a" | "_b") {
+        return None;
+    }
+    Some(Named { suffix: slot.to_string(), made })
+}
+
+/// Keeps the current slot's vbmeta image as a copy in `dir`, named for the
+/// slot and the second, and answers with the path it was kept at.
+pub fn keep(dir: &Path) -> anyhow::Result<PathBuf> {
+    let (suffix, _) = here();
+    let bytes = dump()?;
+    std::fs::create_dir_all(dir).map_err(|e| about(dir, e))?;
+    let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let name = match suffix.as_str() {
+        "" => format!("vbmeta-{made}.img"),
+        s => format!("vbmeta{s}-{made}.img"),
+    };
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).map_err(|e| about(&path, e))?;
+    let back = std::fs::read(&path).map_err(|e| about(&path, e))?;
+    anyhow::ensure!(back == bytes, "{} does not read back as it was written", path.display());
+    Ok(path)
+}
+
+/// The rollback index a kept copy carries; the file must be a whole image, not
+/// a slice that happens to hold a number.
+pub fn kept_rollback(path: &Path) -> anyhow::Result<u64> {
+    let bytes = std::fs::read(path).map_err(|e| about(path, e))?;
+    anyhow::ensure!(bytes.len() >= HEADER_LEN, "{} is too short to be a vbmeta image", path.display());
+    anyhow::ensure!(bytes.starts_with(MAGIC), "{} does not start with AVB0", path.display());
+    let whole = image_len(&bytes) as usize;
+    anyhow::ensure!(bytes.len() >= whole, "{} is cut short: {} of {whole} bytes", path.display(), bytes.len());
+    Ok(rollback_of(&bytes))
+}
+
+/// Writes the copy at `path` back over the current slot, refusing a lower
+/// rollback index. Answers with the index written.
+pub fn write_back(path: &Path) -> anyhow::Result<u64> {
+    let bytes = std::fs::read(path).map_err(|e| about(path, e))?;
+    anyhow::ensure!(bytes.starts_with(MAGIC), "{} does not start with AVB0", path.display());
+    restore_image(&bytes)
+}

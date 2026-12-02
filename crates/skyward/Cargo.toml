@@ -32,6 +32,7 @@ zstd = { version = "0.14.3", default-features = false }
 aes-gcm = "0.10.3"
 evdev = "0.13.2"
 sha2 = "0.10.9"
+serde_json = "1.0.154"
 hex = { workspace = true }
 skyward-backup = { path = "../skyward-backup" }
 skyward-binder = { path = "../skyward-binder" }

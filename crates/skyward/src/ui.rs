@@ -1,5 +1,4 @@
 use crate::aod;
-use crate::appstate;
 use crate::charge;
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
@@ -43,7 +42,7 @@ use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, ChargeMode, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FsAction, FsRow, Have, Held, ImageCopy, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
-    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
+    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, VbmetaCopy, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
     INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::aod::{AodStyle, Shown, Want};
@@ -581,6 +580,67 @@ fn find_images(app: &mut App, storage: bool, usb: bool) {
     match refused {
         Some(why) => app.set_images(Err(why)),
         None => app.set_images(Ok(found)),
+    }
+}
+
+/// The folder vbmeta copies go in and are found in, in `place`.
+fn vbmeta_folder(place: Place) -> PathBuf {
+    in_place(place, skyward_install::commands::avbctl::KEPT)
+}
+
+/// The vbmeta copies in `place`, each as its own name and header describe it;
+/// a copy whose header will not read is still listed, with the reason.
+fn vbmeta_at(place: Place) -> Result<Vec<VbmetaCopy>, String> {
+    let dir = vbmeta_folder(place);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut copies = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("img") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let (suffix, made) = match skyward_vab::vbmeta::Copy::slot_of(&name) {
+            Some((suffix, made)) => (suffix, made),
+            None => (String::new(), meta.mtime()),
+        };
+        let rollback = match fs::read(&path) {
+            Ok(image) => skyward_vab::vbmeta::rollback(&image).map(|r| r.index),
+            Err(e) => Err(format!("{e}")),
+        };
+        if let Err(why) = &rollback {
+            let _ = skyward_sys::kmsg(&format!("the vbmeta copy at {} does not read: {why}", path.display()));
+        }
+        copies.push(VbmetaCopy { place, name, suffix, size: meta.len(), rollback, made });
+    }
+    Ok(copies)
+}
+
+/// The vbmeta copies kept in the places asked, the page showing what is found.
+fn find_vbmeta(app: &mut App, storage: bool, usb: bool) {
+    let mut found: Vec<VbmetaCopy> = Vec::new();
+    let mut refused = None;
+    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb)] {
+        if !look {
+            continue;
+        }
+        match vbmeta_at(place) {
+            Ok(mut there) => found.append(&mut there),
+            Err(why) => refused = Some(why),
+        }
+    }
+    found.sort_by(|a, b| b.made.cmp(&a.made).then_with(|| a.name.cmp(&b.name)));
+    match refused {
+        Some(why) => app.set_vbmeta_copies(Err(why)),
+        None => app.set_vbmeta_copies(Ok(found)),
     }
 }
 
@@ -1359,6 +1419,10 @@ struct Pages<'a> {
     magisk_worker: Option<root::Worker>,
     /// 读线上最新 KernelSU / Magisk 版本号。
     versions: Option<root::Versions>,
+    /// 安装结束后按 Root 设置自动把新写的槽补上 root：待修补的槽队列，
+    /// 以及补完后是否要让手机离开。
+    auto_root_slots: Vec<skyward_vab::Slot>,
+    auto_root_leaves: bool,
     /// 读应用列表的线程发回来的东西；还在读时是 `Some`。
     apps_feed: Option<std::sync::mpsc::Receiver<Feed>>,
     /// A switch the system asked for, under way; then the phone starts the
@@ -1619,6 +1683,8 @@ impl<'a> Pages<'a> {
             root_worker: None,
             magisk_worker: None,
             versions: None,
+            auto_root_slots: Vec::new(),
+            auto_root_leaves: false,
             apps_feed: None,
             switch_asked: false,
             switched: false,
@@ -1824,9 +1890,9 @@ impl<'a> Pages<'a> {
         self.merge_told(now)?;
         self.systems_told(now)?;
         self.modules_told(now);
-        self.root_told(now);
-        self.magisk_told(now);
-        self.versions_told(now);
+        self.root_told(now)?;
+        self.magisk_told(now)?;
+        self.versions_told();
         self.data_apps_told(now);
         self.wlan_told()?;
         self.keep_settings(now)?;
@@ -2193,6 +2259,16 @@ impl Pages<'_> {
             let installed = matches!(ev, Told::Finished(Outcome::Installed { .. } | Outcome::Ran { .. }));
             let wipe_after = matches!(ev, Told::Finished(Outcome::Installed { wipe: true, .. }));
             let script_cache = matches!(ev, Told::Finished(Outcome::Ran { wipe_cache: true, .. }));
+            // The slots the root setting asks to be patched after this install:
+            // a package that went into one slot, or the boot or init_boot
+            // images flashed into the slots named.
+            let auto_slots = match &ev {
+                Told::Finished(Outcome::Installed { slot, wipe: false, .. }) => vec![*slot],
+                Told::Finished(Outcome::Flashed { partition, slots }) if matches!(partition.as_str(), "boot" | "init_boot") => {
+                    if slots.is_empty() { skyward_vab::current_slot()?.into_iter().collect() } else { slots.clone() }
+                }
+                _ => Vec::new(),
+            };
             // A second system installed is read for the pages to show.
             if matches!(ev, Told::Done(Outcome::SystemInstalled { .. }) | Told::Finished(Outcome::SystemInstalled { .. })) {
                 self.systems_worker.as_mut().context("a second system went in on a phone that cannot hold one")?.send(systems::Task::Read);
@@ -2227,11 +2303,32 @@ impl Pages<'_> {
                 if matches!(self.request.work, Work::Sideload { .. } | Work::Update(_) | Work::Rescue) {
                     self.done_with_request()?;
                 }
-                let (leaves, cache_after) = match &self.request.work {
+                let (mut leaves, cache_after) = match &self.request.work {
                     Work::Sideload { auto_reboot } => (*auto_reboot, script_cache),
                     Work::Update(update) => (installed, script_cache || (installed && update.wipe_cache)),
                     _ => (false, script_cache),
                 };
+                // The root setting asked for the slots this install wrote to be
+                // patched: the patch goes on before the phone leaves.
+                let auto_root = match auto_slots.split_first() {
+                    Some((first, rest)) => {
+                        let started = self.start_auto_root(*first, now)?;
+                        if started {
+                            self.auto_root_slots = rest.to_vec();
+                        }
+                        started
+                    }
+                    None => false,
+                };
+                if auto_root {
+                    self.auto_root_leaves = leaves;
+                    leaves = false;
+                } else if self.root_worker.is_some() || self.magisk_worker.is_some() {
+                    // A boot image is being written: nothing may leave until
+                    // it is whole, whatever this install in the same breath
+                    // says.
+                    leaves = false;
+                }
                 if cache_after && !self.app.state.cache_partition {
                     skyward_sys::kmsg("the install asked for the cache partition to be erased, and the phone has none")?;
                 }
@@ -2257,6 +2354,97 @@ impl Pages<'_> {
             }
         }
         Ok(())
+    }
+
+    /// An install finished and the Root setting asks for the new slot to
+    /// be patched: write the root already on the phone into that slot.
+    fn start_auto_root(&mut self, slot: skyward_vab::Slot, now: u64) -> Result<bool> {
+        if self.app.state.data != Data::Open {
+            return self.auto_root_skipped("the data partition is not open", now);
+        }
+        if self.installer.is_some() {
+            return self.auto_root_skipped("an installer is still running", now);
+        }
+        if self.root_worker.is_some() || self.magisk_worker.is_some() {
+            return self.auto_root_skipped("a root image is being written already", now);
+        }
+        match self.app.state.auto_root {
+            skyward_ui::app::AutoRoot::None => Ok(false),
+            skyward_ui::app::AutoRoot::KernelSu => {
+                if root::installed_root() != Some(root::InstalledRoot::KernelSu) {
+                    return self.auto_root_skipped("KernelSU is not the installed root", now);
+                }
+                let Some(kmi) = root::auto_kmi(&self.info) else {
+                    return self.auto_root_skipped("no KernelSU KMI is known", now);
+                };
+                let module = match root::auto_module() {
+                    Ok(module) => module,
+                    Err(why) => return self.auto_root_skipped(&why, now),
+                };
+                skyward_sys::kmsg(&format!("patching KernelSU {kmi} into slot {} after the install", slot.letter()))?;
+                self.app.kernel_su_started();
+                let servers = self.servers.clone();
+                self.root_worker = Some(root::Worker::start(root::Task::InstallKernelSu { kmi, slot: Some(slot), servers, module })?);
+                Ok(true)
+            }
+            skyward_ui::app::AutoRoot::Magisk => {
+                if root::installed_root() != Some(root::InstalledRoot::Magisk) {
+                    return self.auto_root_skipped("Magisk is not the installed root", now);
+                }
+                skyward_sys::kmsg(&format!("patching Magisk into slot {} after the install", slot.letter()))?;
+                self.app.magisk_started();
+                let servers = self.servers.clone();
+                self.magisk_worker = Some(root::Worker::start(root::Task::InstallMagisk { slot: Some(slot), servers })?);
+                Ok(true)
+            }
+        }
+    }
+
+    /// The install asked for the new slot to be patched, but this phone
+    /// cannot: say why, where the user is looking.
+    fn auto_root_skipped(&mut self, why: &str, now: u64) -> Result<bool> {
+        skyward_sys::kmsg(&format!("the new slot was not patched: {why}"))?;
+        self.app.root_failed(why, now);
+        Ok(false)
+    }
+
+    /// A slot's root image was written; patch the next slot the same
+    /// install wrote, or let the phone leave once neither is left.
+    fn auto_root_ended(&mut self, succeeded: bool, failure: Option<String>, now: u64) -> Result<()> {
+        if !std::mem::take(&mut self.auto_root_leaves) {
+            return Ok(());
+        }
+        if !succeeded {
+            self.auto_root_slots.clear();
+            if let Some(why) = failure {
+                self.app.root_failed(&why, now);
+            }
+            return Ok(());
+        }
+        if let Some(next) = self.auto_root_slots.first().copied() {
+            self.auto_root_slots.remove(0);
+            if self.start_auto_root(next, now)? {
+                self.auto_root_leaves = true;
+            } else {
+                self.auto_root_slots.clear();
+                self.leave_when_ready(now);
+            }
+        } else {
+            self.leave_when_ready(now);
+        }
+        Ok(())
+    }
+
+    /// The phone may leave once nothing else is writing: an erasing the same
+    /// install asked for keeps it here until it ends.
+    fn leave_when_ready(&mut self, now: u64) {
+        if self.root_worker.is_some() || self.magisk_worker.is_some() {
+            self.auto_root_leaves = true;
+        } else if self.eraser.is_some() {
+            self.erase_leaves = true;
+        } else {
+            self.leave_at = Some(now + LEAVE_AFTER_MS);
+        }
     }
 
     /// What the eraser told: its page follows it, or rescue's does, and
@@ -2531,16 +2719,22 @@ impl Pages<'_> {
     }
 
     /// KernelSU 写入线程发回来的东西：写到哪一步、下到哪版、在线失败、
-    /// 写完没。逐条喂给 App；收尾时清掉进度条与作业。
-    fn root_told(&mut self, now: u64) {
+    /// 写完没。逐条喂给 App；收尾时清掉进度条与作业，并按设置自动修补新槽。
+    fn root_told(&mut self, now: u64) -> Result<()> {
         let told = self.root_worker.as_ref().map(root::Worker::events).unwrap_or_default();
         let mut ended = false;
+        let mut succeeded = false;
+        let mut failure = None;
         for ev in told {
             match ev {
                 root::Event::Stage(stage) => self.app.kernel_su_progress(stage),
                 root::Event::Fetched(version) => self.app.kernel_su_fetched(version, now),
                 root::Event::Fallback(why) => self.app.kernel_su_fallback(why, now),
                 root::Event::Ended(end) => {
+                    succeeded = !matches!(end, skyward_ui::app::KernelSuEnd::Failed(_));
+                    if let skyward_ui::app::KernelSuEnd::Failed(why) = &end {
+                        failure = Some(why.clone());
+                    }
                     self.app.kernel_su_ended(end, now);
                     ended = true;
                 }
@@ -2549,20 +2743,28 @@ impl Pages<'_> {
         if ended {
             self.app.clear_root_bytes();
             self.root_worker = None;
-            // TODO(接入): 安装后自动修补 —— 读 root::installed_root()、
-            // root::auto_kmi()/auto_module()，需要时再起一次 Worker 修补新槽。
+            self.app.set_kernel_su(root::status(&self.info));
+            self.auto_root_ended(succeeded, failure, now)?;
         }
+        Ok(())
     }
 
-    /// Magisk 写入线程发回来的东西。
-    fn magisk_told(&mut self, now: u64) {
+    /// Magisk 写入线程发回来的东西；收尾时清掉进度条与作业，并按设置自动
+    /// 修补新槽。
+    fn magisk_told(&mut self, now: u64) -> Result<()> {
         let told = self.magisk_worker.as_ref().map(root::Worker::events).unwrap_or_default();
         let mut ended = false;
+        let mut succeeded = false;
+        let mut failure = None;
         for ev in told {
             match ev {
                 root::Event::Stage(stage) => self.app.magisk_progress(stage),
                 root::Event::Fetched(_) | root::Event::Fallback(_) => {}
                 root::Event::Ended(end) => {
+                    succeeded = !matches!(end, skyward_ui::app::KernelSuEnd::Failed(_));
+                    if let skyward_ui::app::KernelSuEnd::Failed(why) = &end {
+                        failure = Some(why.clone());
+                    }
                     self.app.magisk_ended(end, now);
                     ended = true;
                 }
@@ -2571,7 +2773,10 @@ impl Pages<'_> {
         if ended {
             self.app.clear_root_bytes();
             self.magisk_worker = None;
+            self.app.set_magisk(root::magisk_status(&self.info));
+            self.auto_root_ended(succeeded, failure, now)?;
         }
+        Ok(())
     }
 
     /// 读线上最新版本号的线程发回来的东西；两个都没读到就记失败。
@@ -3470,34 +3675,65 @@ impl Pages<'_> {
                 let (storage, usb) = self.app.image_places();
                 find_images(&mut self.app, storage, usb);
             }
-            // TODO(接入): 读当前槽 AVB 的两项校验（avbctl）。
             Effect::AvbRead => {
-                self.app.state.avb = Some(Ok((false, false)));
+                use skyward_install::commands::avbctl::{self, Switch};
+                let both = (|| -> anyhow::Result<(bool, bool)> {
+                    Ok((avbctl::read(Switch::Verity)?, avbctl::read(Switch::Verification)?))
+                })();
+                self.app.state.avb = Some(both.map_err(|e| format!("{e:#}")));
+                self.app.refresh();
             }
-            // TODO(接入): 把 AVB 的两项校验写进分区。
             Effect::AvbSet(verity, verification) => {
-                self.app.state.avb = Some(Ok((verity, verification)));
-                self.app.state.avb_pending = None;
+                use skyward_install::commands::avbctl::{self, Switch};
+                // Turning both the page asked for, then reading back what the
+                // partition now says: the page shows the truth, not the wish.
+                let wrote = (|| -> anyhow::Result<(bool, bool)> {
+                    avbctl::turn(Switch::Verity, verity)?;
+                    avbctl::turn(Switch::Verification, verification)?;
+                    Ok((avbctl::read(Switch::Verity)?, avbctl::read(Switch::Verification)?))
+                })();
+                match wrote {
+                    Ok(now_on) => {
+                        // A diagnostic may never fail what it tells of.
+                        let _ = skyward_sys::kmsg(&format!(
+                            "verified boot's checks are now verity {} verification {}",
+                            now_on.0, now_on.1
+                        ));
+                        self.app.state.avb = Some(Ok(now_on));
+                        self.app.state.avb_pending = None;
+                        self.app.state.avb_notice = Some(format!(
+                            "已写入：逐块校验 {}，启动校验 {}",
+                            if now_on.0 { "开" } else { "关" },
+                            if now_on.1 { "开" } else { "关" }
+                        ));
+                    }
+                    Err(e) => {
+                        let why = format!("{e:#}");
+                        let _ = skyward_sys::kmsg(&format!("the checks are not written: {why}"));
+                        self.app.state.avb = Some(Err(why.clone()));
+                        self.app.state.avb_notice = Some(why);
+                    }
+                }
+                self.app.refresh();
             }
-            // TODO(接入): 找两处留着的 vbmeta。
             Effect::FindVbmeta { storage, usb } => {
-                let _ = (storage, usb);
-                self.app.set_vbmeta_copies(Ok(Vec::new()));
+                find_vbmeta(&mut self.app, storage, usb);
             }
-            // TODO(接入): 留一份当前槽的 vbmeta。
             Effect::KeepVbmeta(place) => {
-                let _ = place;
-                let said = self.app.state.lang.among(
-                    "（待接入）已备份当前 vbmeta",
-                    "（待接入）已備份目前 vbmeta",
-                    "(pending) this slot's vbmeta is kept",
-                );
-                self.app.vbmeta_kept(Ok(said.to_string()), now);
+                let dir = vbmeta_folder(place);
+                let done = skyward_install::commands::avbctl::keep(&dir)
+                    .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                    .map_err(|e| format!("{e:#}"));
+                self.app.vbmeta_kept(done, now);
+                let (storage, usb) = self.app.vbmeta_places();
+                find_vbmeta(&mut self.app, storage, usb);
             }
-            // TODO(接入): 把备份的 vbmeta 写回它来的槽。
             Effect::RestoreVbmeta { place, name } => {
-                let _ = (place, name);
-                self.app.vbmeta_restored(Ok(0), now);
+                let path = vbmeta_folder(place).join(&name);
+                let done = skyward_install::commands::avbctl::write_back(&path).map_err(|e| format!("{e:#}"));
+                self.app.vbmeta_restored(done, now);
+                let (storage, usb) = self.app.vbmeta_places();
+                find_vbmeta(&mut self.app, storage, usb);
             }
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify } => self.back_up(parts, place, compress, verify, now)?,

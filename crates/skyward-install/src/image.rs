@@ -382,9 +382,26 @@ pub fn is_skyward<R: Read + Seek>(file: &mut R) -> Result<bool> {
     Ok(device_config(file)?.is_some())
 }
 
+/// Whether the boot image's ramdisk has an entry whose name `wanted` picks.
+pub fn ramdisk_holds<R: Read + Seek>(file: &mut R, wanted: impl Fn(&str) -> bool) -> Result<bool> {
+    Ok(in_ramdisk(file, wanted, |_| Ok(()))?.is_some())
+}
+
 /// The device configuration a Skyward recovery carries in its ramdisk;
 /// none when `file` is no Skyward recovery.
 pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
+    let read = |entry: &mut dyn Read| {
+        let mut config = Vec::new();
+        entry.read_to_end(&mut config).context("read the device configuration")?;
+        Ok(config)
+    };
+    in_ramdisk(file, |name| name == skyward_config::ramdisk::CONFIG, read).context("read the ramdisk")
+}
+
+/// What `take` makes of the first entry of the boot image's ramdisk whose
+/// name `wanted` picks, read from its start; none when the image is no boot
+/// image, has no ramdisk, or no entry's name is picked.
+fn in_ramdisk<R: Read + Seek, T>(file: &mut R, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
     let mut head = Vec::with_capacity(4096);
     file.take(4096).read_to_end(&mut head).context("read the image's first bytes")?;
     if !head.starts_with(BOOT_MAGIC) {
@@ -400,12 +417,7 @@ pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
     if ![LZ4_LEGACY, LZ4_FRAME, GZIP, NEWC].iter().any(|magic| start.starts_with(magic)) {
         return Ok(None);
     }
-    let read = |entry: &mut dyn Read| {
-        let mut config = Vec::new();
-        entry.read_to_end(&mut config).context("read the device configuration")?;
-        Ok(config)
-    };
-    find(ramdisk, |name| name == skyward_config::ramdisk::CONFIG, read).context("read the ramdisk")
+    find(ramdisk, wanted, take)
 }
 
 /// The partition `name` of `slot` among the links in `dir`.
