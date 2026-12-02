@@ -838,6 +838,11 @@ const ADSP_READY: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(target_os = "android")]
 const ADSP_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How many times the loader is asked again when the DSP is offline: /firmware
+/// can come up a moment late, and the first ask sometimes lands too early.
+#[cfg(target_os = "android")]
+const ADSP_ASKS: u32 = 4;
+
 /// The switch that has the phone's ADSP loader read the DSP's firmware and
 /// start it, which is what its own init writes as the modules come in.
 #[cfg(target_os = "android")]
@@ -870,14 +875,19 @@ fn wait_for_adsp() -> Result<()> {
         // in. Ask now that it does. A phone without that switch is left as it
         // is, and so is one whose firmware is missing outright - the loader
         // says so in the kernel log and the moment below runs out.
-        match std::fs::write(ADSP_BOOT, "1") {
-            Ok(()) => skyward_sys::kmsg("the ADSP is offline; asked the loader again now that /firmware is in place")?,
-            Err(e) => skyward_sys::kmsg(&format!("the ADSP is offline and cannot be asked again: {e}"))?,
+        for attempt in 1..=ADSP_ASKS {
+            match std::fs::write(ADSP_BOOT, "1") {
+                Ok(()) => skyward_sys::kmsg(&format!("the ADSP is offline; asked the loader again (try {attempt}/{ADSP_ASKS})"))?,
+                Err(e) => {
+                    skyward_sys::kmsg(&format!("the ADSP is offline and cannot be asked again: {e}"))?;
+                    break;
+                }
+            }
+            if waiting_for_running(&adsp, ADSP_RETRY)? {
+                return skyward_sys::kmsg(&format!("{} runs, so the secure element's HAL can reach it", adsp.display()));
+            }
         }
-        if waiting_for_running(&adsp, ADSP_RETRY)? {
-            return skyward_sys::kmsg(&format!("{} runs, so the secure element's HAL can reach it", adsp.display()));
-        }
-        return Err(anyhow!("it is not running, even after the loader was asked again"));
+        return Err(anyhow!("it is not running, even after the loader was asked {ADSP_ASKS} times"));
     }
     Err(anyhow!("the kernel shows no processor that is the DSP"))
 }

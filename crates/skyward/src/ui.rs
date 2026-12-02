@@ -1708,8 +1708,10 @@ impl<'a> Pages<'a> {
         if pages.app.state.remember && pages.app.state.remembered.is_none() {
             pages.app.state.remembered = crate::remembered::load();
         }
-        if pages.app.state.remembered.is_some() && !skyward_block::mount::is_mount_point(Path::new(skyward_crypto::data::MOUNT))? {
-            let _ = skyward_sys::kmsg("a kept credential is here, so the data partition is opened at this start");
+        // 每次开机都开数据分区：手机没设密码时（open_without_credential）直接就开，
+        // 文件管理里的 data 不用再进解密页；有密码的仍会显示解密页，存下的凭据在下面自动试。
+        if !skyward_block::mount::is_mount_point(Path::new(skyward_crypto::data::MOUNT))? {
+            let _ = skyward_sys::kmsg("the data partition is opened at this start");
             pages.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
         }
         // The order the file manager was left in, kept from the last start.
