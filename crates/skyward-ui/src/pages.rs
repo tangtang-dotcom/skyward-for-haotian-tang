@@ -6074,9 +6074,7 @@ fn sort_page(cx: &Ctx) -> Frame {
     let side_rows: Vec<Row> = sides.iter().map(|(label, desc)| Row::new(*label).trail(Trail::Check(s.sort_desc == *desc))).collect();
     let done = l.pick(texts::common::DONE);
     let top = m.content_top;
-    let h = top + m.dp(56.0) * (sort_rows.len() + side_rows.len()) as f32 + m.dp(160.0);
-    let mut c = Canvas::new(m.w, h.ceil() as u32);
-    c.clear(files::page(t));
+    let mut c = long_page(cx);
     let mut out = Vec::new();
     let y1 = widgets::section(&mut c, t, f, top, l.pick(["排序方式", "排序方式", "Sort by"]));
     let block = widgets::list(&mut c, t, f, y1, &sort_rows);

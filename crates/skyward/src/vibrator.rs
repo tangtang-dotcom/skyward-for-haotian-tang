@@ -16,7 +16,9 @@ use skyward_binder::status;
 
 /// The interface the service serves, and the name it registers under.
 pub const INTERFACE: &str = "android.hardware.vibrator.IVibrator";
-pub const NAME: &str = "android.hardware.vibrator.IVibrator/vibratorfeature";
+pub const NAME: &str = "android.hardware.vibrator.IVibrator/default";
+/// Xiaomi registers a second instance under this name; tried if default is absent.
+pub const ALSO: &str = "android.hardware.vibrator.IVibrator/vibratorfeature";
 
 // The interface's methods, numbered in the order it declares them:
 // getCapabilities, off, on, perform.
@@ -66,9 +68,16 @@ impl Vibrator {
     /// the service for its version once and lay the parcel out to match.
     fn perform(&self, effect: i32, strength: i32) -> Result<()> {
         let outcome = (|| -> Result<()> {
-            let handle = match service::find(&self.binder, NAME)? {
+            let mut found = None;
+            for name in [NAME, ALSO] {
+                if let Some(handle) = service::find(&self.binder, name)? {
+                    found = Some(handle);
+                    break;
+                }
+            }
+            let handle = match found {
                 Some(handle) => handle,
-                None => anyhow::bail!("the vibrator service ({NAME}) is not registered"),
+                None => anyhow::bail!("the vibrator service ({NAME} or {ALSO}) is not registered"),
             };
             let mut version = self.version.load(Ordering::Relaxed);
             if version == VERSION_UNKNOWN {
