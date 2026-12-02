@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn dimming_darkens_and_blurring_softens() {
-        let (px, w, h) = stripes();
+        let (px, _, _) = stripes();
         let plain = dimmed(&px, 0.0);
         assert_eq!(plain, px, "不压不糊就是原图");
         let dark = dimmed(&px, 0.5);

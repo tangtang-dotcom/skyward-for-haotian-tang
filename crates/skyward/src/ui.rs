@@ -3868,7 +3868,7 @@ impl Pages<'_> {
             }
             Effect::JoinKept { ssid, name, security } => {
                 let password = self.wlan_saved.iter().find(|s| s.ssid == ssid).map(|s| s.password.clone());
-                let Some(password) = password else { return Ok(()) };
+                let Some(password) = password else { return Ok(Vec::new()) };
                 self.wlan_password = Some(password.clone());
                 self.wlan_kept = true;
                 wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password, remember: true })

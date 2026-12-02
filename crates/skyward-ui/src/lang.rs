@@ -180,7 +180,9 @@ mod tests {
         let mut source = Texts::default();
         read(&mut source, &manifest.join("src"));
         assert!(source.0.iter().any(|t| t.contains("Fastboot")), "the texts the source writes itself are read");
-        let unwritten = |texts: &[String]| texts.iter().flat_map(|t| t.chars()).filter(|&ch| !ch.is_control() && !f.body.has(ch)).collect::<BTreeSet<char>>();
+        // 名字里的 emoji 由手机那份 emoji 字体画，UI 字体本来就没有它们。
+        let emoji = |c: char| matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF);
+        let unwritten = |texts: &[String]| texts.iter().flat_map(|t| t.chars()).filter(|&ch| !ch.is_control() && !emoji(ch) && !f.body.has(ch)).collect::<BTreeSet<char>>();
         assert!(unwritten(&source.0).is_empty(), "MiSans draws none of {:?}, which the source writes", unwritten(&source.0));
         for lang in Lang::ALL {
             let file = manifest.join("locales").join(format!("{}.toml", lang.tag()));

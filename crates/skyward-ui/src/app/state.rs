@@ -571,7 +571,7 @@ impl Default for State {
             wlan: None,
             wlan_saved: Vec::new(),
             wlan_auto: false,
-            wlan_keep: false,
+            wlan_keep: true,
             joining: None,
             details: None,
             adding: None,
