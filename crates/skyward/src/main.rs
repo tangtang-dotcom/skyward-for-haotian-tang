@@ -711,15 +711,15 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
             use std::os::unix::fs::PermissionsExt;
             for n in 0..=10 {
                 for f in ["redc_stored", "f0_stored", "q_stored"] {
-                    let path = std::path::Path::new(&format!(
+                    let path = std::path::PathBuf::from(format!(
                         "/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/calibration/{f}"
                     ));
                     if path.exists() {
-                        let _ = std::os::unix::fs::chown(path, Some(1000), Some(1000));
-                        if let Ok(md) = std::fs::metadata(path) {
+                        let _ = std::os::unix::fs::chown(&path, Some(1000), Some(1000));
+                        if let Ok(md) = std::fs::metadata(&path) {
                             let mut perm = md.permissions();
                             perm.set_mode(0o666);
-                            let _ = std::fs::set_permissions(path, perm);
+                            let _ = std::fs::set_permissions(&path, perm);
                         }
                     }
                 }
