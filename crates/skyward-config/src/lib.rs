@@ -929,7 +929,7 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
+                "/mnt/vendor/persist/vib-launch.sh",
             ]
         );
         for s in &cfg.services {
@@ -1129,7 +1129,7 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
+                "/mnt/vendor/persist/vib-launch.sh",
             ]
         );
         assert!(cfg.services[0].oneshot, "the settings for after start are made once");

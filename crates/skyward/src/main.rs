@@ -737,6 +737,30 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
                 }
             }
             let _ = std::os::unix::fs::chown("/mnt/vendor/persist/haptics", Some(1000), Some(1000));
+            // 诊断(A)：把原厂 HAL 用 sh 包起来，把它自己的 stdout/stderr 及退出码
+            // 写到 /mnt/vendor/persist/vib.err，好在它不注册 servicemanager 时看清原因。
+            {
+                let libs = libraries.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
+                let script = r#"#!/vendor/bin/sh
+export PATH=/system/bin:/vendor/bin:/odm/bin
+{
+  echo "== vib launch =="
+  echo "libs=__LIBS__"
+  id
+  for p in ro.odm.mm.vibrator.sys_path ro.odm.mm.vibrator.device_type ro.odm.mm.vibrator.cirrus ro.odm.mm.vibrator.lowPowerMode ro.odm.mm.vibrator.resonant_frequency ro.odm.mm.vibrator.slide_effect_protect_time ro.vendor.mm.vibrator.sys_path; do echo "$p=$(getprop $p)"; done
+  ls -l /dev/qcom_haptic 2>&1
+} >>/mnt/vendor/persist/vib.err 2>&1
+/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service >>/mnt/vendor/persist/vib.err 2>&1
+echo "exit=$?" >>/mnt/vendor/persist/vib.err
+"#.replace("__LIBS__", &libs);
+                let launch = "/mnt/vendor/persist/vib-launch.sh";
+                let _ = std::fs::write(launch, script.as_bytes());
+                if let Ok(md) = std::fs::metadata(launch) {
+                    let mut perm = md.permissions();
+                    perm.set_mode(0o755);
+                    let _ = std::fs::set_permissions(launch, perm);
+                }
+            }
             let started = cfg.services.iter().any(|s| s.path.contains("vibratorfeature"));
             let _ = skyward_sys::kmsg(&format!(
                 "the vibrator HAL is {} in this start's services; its calibration nodes are opened",

@@ -229,7 +229,7 @@ groups = ["root"]
 # stack will not start it must not hold up the recovery; the UI falls back to
 # the motor's own click until (and unless) it registers.
 [[service]]
-path = "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service"
+path = "/mnt/vendor/persist/vib-launch.sh"
 libraries = ["/system/lib64", "/vendor/lib64", "/odm/lib64"]
 user = "root"
 groups = ["root", "system", "input", "audio"]
