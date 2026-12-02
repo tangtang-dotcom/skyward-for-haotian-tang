@@ -842,7 +842,7 @@ impl Default for State {
             vbmeta_pick: None,
             vbmeta_asking: false,
             held: None,
-            files: Folder::new("/sdcard"),
+            files: Folder::new("/"),
             otg: Folder::new(""),
             asking_remember: false,
             file_on_drive: false,
