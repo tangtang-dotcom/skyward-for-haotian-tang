@@ -3,17 +3,6 @@
 version = 4
 
 [[package]]
-name = "_vbmeta_check"
-version = "0.5.1"
-dependencies = [
- "skyward-crypto",
- "skyward-install",
- "skyward-sys",
- "skyward-ui",
- "skyward-vab",
-]
-
-[[package]]
 name = "ab_glyph"
 version = "0.2.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2715,6 +2704,7 @@ dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
  "anyhow",
+ "cc",
  "deunicode",
  "drm",
  "drm-ffi",
