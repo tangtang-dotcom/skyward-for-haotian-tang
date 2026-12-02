@@ -632,6 +632,45 @@ impl App {
                     return vec![Effect::ModuleInstall(self.entry_path())];
                 }
             }
+            Action::ReadPartitions => return vec![Effect::ReadPartitions],
+            Action::PickDump(k) => {
+                self.state.dump_pick = if self.state.dump_pick == Some(k) { None } else { Some(k) };
+                self.refresh();
+            }
+            // 导出到「存放位置」选的那个地方：内部存储或 U 盘。那个地方读不到
+            // 就什么都不写（2026-11-20）。
+            Action::DumpNow => {
+                let Some(name) = self.dumped_name() else { return Vec::new() };
+                let place = self.state.backup_to;
+                if !self.state.place_open(place) {
+                    self.say(l.among("这个位置现在读不到", "這個位置現在讀不到", "That place cannot be read just now"), now);
+                    return Vec::new();
+                }
+                let stamp = now / 1000;
+                let top = match place {
+                    Place::Storage => "/storage/emulated/0",
+                    Place::UsbDrive => USB_DRIVE,
+                };
+                let path = std::path::PathBuf::from(format!("{top}/{IMAGE_FOLDER}/{name}-{stamp}.img"));
+                return vec![Effect::DumpImage { name, path }];
+            }
+            // 镜像页：再读一遍、选中一份、选这一滑动做什么。
+            Action::ImageRefresh => {
+                let (storage, usb) = self.image_places();
+                return vec![Effect::FindImages { storage, usb }];
+            }
+            Action::ImagePick(k) => {
+                self.state.image_pick = Some(k);
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::ImageAction(what) => {
+                if self.state.image_action != what {
+                    self.state.image_action = what;
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
@@ -907,6 +946,28 @@ impl App {
                             self.refresh();
                         }
                     }
+                }
+            }
+            Confirm::ImageRestore => {
+                let place = self.state.backup_to;
+                let chosen = self.image_chosen().map(|c| (c.file.clone(), c.partition.clone(), c.sha256.clone()));
+                match chosen {
+                    Some(_) if !self.state.place_open(place) => {
+                        self.say(l.among("存放镜像的位置现在读不到", "存放映像檔的位置現在讀不到", "The images cannot be read there just now"), now)
+                    }
+                    Some((file, partition, sha256)) => fx.push(Effect::RestoreImage { place, file, partition, sha256 }),
+                    None => self.say(l.among("先选一份镜像", "先選一份映像檔", "Choose an image first"), now),
+                }
+            }
+            Confirm::ImageDelete => {
+                let place = self.state.backup_to;
+                let chosen = self.image_chosen().map(|c| c.file.clone());
+                match chosen {
+                    Some(_) if !self.state.place_open(place) => {
+                        self.say(l.among("存放镜像的位置现在读不到", "存放映像檔的位置現在讀不到", "The images cannot be read there just now"), now)
+                    }
+                    Some(file) => fx.push(Effect::DeleteImageBackup { place, file }),
+                    None => self.say(l.among("先选一份镜像", "先選一份映像檔", "Choose an image first"), now),
                 }
             }
         }

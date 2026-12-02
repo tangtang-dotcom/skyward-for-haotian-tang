@@ -204,6 +204,14 @@ impl App {
             // Leaving a module puts a removal asked for, and not confirmed,
             // down.
             Screen::ModuleInfo => self.state.module_confirm = None,
+            // Leaving the partitions pages puts the choices made, and not
+            // confirmed, down.
+            Screen::Partitions => self.state.dump_pick = None,
+            Screen::ImageBackup => {
+                self.state.dump_pick = None;
+                self.state.image_pick = None;
+                self.state.image_action = ImageAction::Restore;
+            }
             _ => {}
         }
         if self.screen() == Screen::Installing {
@@ -330,6 +338,21 @@ impl App {
             Screen::Modules => {
                 self.state.modules = None;
                 vec![Effect::ReadModules]
+            }
+            // The partitions page reads the partition table each time it
+            // opens.
+            Screen::Partitions => {
+                self.state.dump_pick = None;
+                vec![Effect::ReadPartitions]
+            }
+            // The images page reads both the table and the images kept.
+            Screen::ImageBackup => {
+                self.state.dump_pick = None;
+                self.state.image_pick = None;
+                self.state.image_action = ImageAction::Restore;
+                self.state.confirm = 0.0;
+                let (storage, usb) = self.image_places();
+                vec![Effect::ReadPartitions, Effect::FindImages { storage, usb }]
             }
             _ => Vec::new(),
         }

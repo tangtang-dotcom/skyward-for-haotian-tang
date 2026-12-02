@@ -1,6 +1,6 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Region, Rows,
+    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, ImageAction, ImageCopy, Install, JobEnd, Keys, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
@@ -17,6 +17,7 @@ use crate::search;
 use crate::term::{self, Term};
 use crate::texts;
 use crate::theme::Theme;
+use crate::tr;
 use crate::icons::{self, Icon};
 use crate::widgets::{self, Caption, Detail, Fact, Outline, Row, Spec, SystemCard, SystemMark, Tone, Trail};
 use skyward_info::{DeviceInfo, VERSION};
@@ -88,6 +89,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Relabel => relabel(cx),
         Screen::Filesystems => filesystems(cx),
         Screen::Filesystem => filesystem(cx),
+        Screen::Partitions => partitions(cx),
+        Screen::ImageBackup => image_backup(cx),
         Screen::PartWork => part_work(cx),
         Screen::Language => language(cx),
         Screen::TimeZone => time_zone(cx),
@@ -125,6 +128,14 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
     if which == Confirm::DeleteModule {
         return (s.lang.among("滑动以卸载模块", "滑動以卸載模組", "Slide to uninstall"), true);
     }
+    // The images page writes its labels inline too, its one slider meaning
+    // whichever of the two the page has chosen.
+    if which == Confirm::ImageRestore {
+        return (s.lang.among("滑动以写回分区", "滑動以寫回分割區", "Slide to write back"), true);
+    }
+    if which == Confirm::ImageDelete {
+        return (s.lang.among("滑动以删除镜像", "滑動以刪除映像檔", "Slide to delete the image"), true);
+    }
     let (label, danger) = match which {
         Confirm::Filesystem => match s.fs_action {
             FsAction::Repair => (confirm::REPAIR, true),
@@ -146,6 +157,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::SwitchSystem => (confirm::SWITCH_AND_REBOOT, false),
         Confirm::RemoveSystem => (confirm::REMOVE, true),
         Confirm::InstallSystem => (confirm::INSTALL, false),
+        Confirm::ImageRestore | Confirm::ImageDelete => unreachable!("the images page's label is returned above"),
         Confirm::DeleteModule => unreachable!("the modules page's label is returned above"),
     };
     (s.lang.pick(label), danger)
@@ -180,6 +192,12 @@ fn page(cx: &Ctx) -> Canvas {
 /// A canvas tall enough for a scrolling page; [`fit`] trims it to the content.
 fn long_page(cx: &Ctx) -> Canvas {
     sheet(cx, cx.t.m.h * 3, cx.t.pal.bg)
+}
+
+/// A canvas tall enough for a scrolling page of `screens` screens, where
+/// the content runs past three.
+fn long_page_n(cx: &Ctx, screens: u32) -> Canvas {
+    sheet(cx, cx.t.m.h * screens, cx.t.pal.bg)
 }
 
 /// How tall a long page whose content ends at `bottom` is: to the bottom
@@ -2214,6 +2232,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
+        Row::new(l.among("分区管理", "分割區管理", "Partitions")).icon(PURPLE, Icon::Layers),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
@@ -2222,6 +2241,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
+        Action::Open(Screen::Partitions),
         Action::Open(Screen::Logs),
         Action::Open(Screen::Update),
     ]);
@@ -3773,6 +3793,236 @@ pub fn unhandled(cx: &Ctx) -> Frame {
     let y = widgets::section(&mut c, t, f, y, l.pick(texts::common::ACTIONS));
     afterwards(&mut c, t, f, l, y, true, &mut out);
     Frame { back: false, ..Frame::new(t, c, out, l.pick(texts::unhandled::TITLE), top) }
+}
+
+/// The partitions page: the usual tasks first, then the partition table with
+/// its sizes, one of them chosen to be exported as an image.
+pub fn partitions(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let rows = [
+        Row::new(l.among("刷入分区镜像", "刷入分割區映像檔", "Flash a partition image")).icon(BLUE, Icon::Install),
+        Row::new(l.among("文件系统管理", "檔案系統管理", "Filesystems")).icon(PURPLE, Icon::Mount),
+        Row::new(l.among("挂载管理", "掛載管理", "Mounts")).icon(BLUE, Icon::Layers),
+        Row::new(l.among("镜像备份", "映像檔備份", "Partition images")).icon(GREEN, Icon::Backup),
+    ];
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    out.extend(hits(
+        &list.rows,
+        &[
+            Action::Open(Screen::Choose(Place::Storage)),
+            Action::Open(Screen::Filesystems),
+            Action::Open(Screen::Mount),
+            Action::Open(Screen::ImageBackup),
+        ],
+    ));
+    let mut y = list.bottom + t.m.card_gap;
+    y = widgets::section(&mut c, t, f, y, l.among("分区", "分割區", "Partitions"));
+    match &s.partitions {
+        Some(Ok(list_rows)) => {
+            let names: Vec<String> = list_rows.iter().map(|(name, _)| name.clone()).collect();
+            let sizes: Vec<String> = list_rows.iter().map(|(_, size)| fmt::bytes(*size)).collect();
+            let shown: Vec<Row> = names
+                .iter()
+                .zip(&sizes)
+                .enumerate()
+                .map(|(k, (name, size))| {
+                    let row = Row::new(name).icon(PURPLE, Icon::Layers);
+                    if s.dump_pick == Some(k) { row.trail(Trail::Check(true)) } else { row.trail(Trail::Text(size)) }
+                })
+                .collect();
+            let pick = widgets::list(&mut c, t, f, y, &shown);
+            out.extend(hits(&pick.rows, &(0..names.len()).map(Action::PickDump).collect::<Vec<_>>()));
+            y = pick.bottom + t.m.card_gap;
+            match s.dump_pick.and_then(|k| names.get(k).cloned()) {
+                Some(name) => {
+                    let note = tr!(l, "导出「{name}」到内部存储", "匯出「{name}」到內部儲存", "Export \u{201c}{name}\u{201d} to internal storage");
+                    let one = widgets::list(&mut c, t, f, y, &[Row::new(&note).icon(ORANGE, Icon::Backup)]);
+                    out.extend(hits(&one.rows, &[Action::DumpNow]));
+                    y = one.bottom + t.m.card_gap;
+                }
+                None => {
+                    y = widgets::footnote(&mut c, t, f, y, l.among("点一个分区选中它，再导出成镜像。", "點一個分割區選中它，再匯出成映像檔。", "Tap a partition to choose it, then export it as an image."));
+                }
+            }
+        }
+        Some(Err(why)) => y = widgets::footnote(&mut c, t, f, y, why),
+        None => y = widgets::footnote(&mut c, t, f, y, l.among("正在读取", "正在讀取", "Reading")),
+    }
+    Frame::new(t, fit(c, t, y), out, l.among("分区管理", "分割區管理", "Partitions"), top)
+}
+
+/// The images page: export a partition's image, write an image back into its
+/// partition, and delete one that is no longer wanted.
+pub fn image_backup(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    // Many partitions and many images make this page longer than three
+    // screens: the canvas grows to the content, so nothing below is cut off
+    // and unreachable.
+    let mut c = long_page_n(cx, 8);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    // Export: choose a partition, then a swipe.
+    let y = widgets::section_first(&mut c, t, f, top, l.among("导出成镜像", "匯出成映像檔", "Export as an image"));
+    let y = match &s.partitions {
+        None => widgets::footnote(&mut c, t, f, y, l.among("正在读取分区", "正在讀取分割區", "Reading partitions")),
+        Some(Err(error)) => widgets::footnote(&mut c, t, f, y, error),
+        Some(Ok(parts)) => {
+            let sizes: Vec<String> = parts.iter().map(|(name, size)| image_size_note(l, name, *size)).collect();
+            let rows: Vec<Row> = parts
+                .iter()
+                .zip(&sizes)
+                .enumerate()
+                .map(|(k, ((name, _), size))| Row::new(name).subtitle(size).trail(Trail::Check(s.dump_pick == Some(k))))
+                .collect();
+            let list = widgets::list(&mut c, t, f, y, &rows);
+            out.extend(hits(&list.rows, &(0..parts.len()).map(Action::PickDump).collect::<Vec<_>>()));
+            let picked = s.dump_pick.and_then(|k| parts.get(k)).map(|(name, _)| name.clone());
+            match picked {
+                Some(name) => {
+                    let note = tr!(l, "导出「{name}」", "匯出「{name}」", "Export \u{201c}{name}\u{201d}");
+                    let one = widgets::list(&mut c, t, f, list.bottom, &[Row::new(&note).icon(GREEN, Icon::Backup)]);
+                    out.extend(hits(&one.rows, &[Action::DumpNow]));
+                    one.bottom
+                }
+                None => widgets::footnote(&mut c, t, f, list.bottom, l.among("点一个分区选中它。", "點一個分割區選中它。", "Tap a partition to choose it.")),
+            }
+        }
+    };
+    // Where to keep it: the same places a backup goes.
+    let y = widgets::section(&mut c, t, f, y, l.among("存放位置", "存放位置", "Save to"));
+    let places = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(place_name(l, Place::Storage)).trail(Trail::Check(s.backup_to == Place::Storage)),
+            Row::new(place_name(l, Place::UsbDrive)).trail(Trail::Check(s.backup_to == Place::UsbDrive)),
+        ],
+    );
+    out.extend(hits(&places.rows, &[Action::BackupTo(Place::Storage), Action::BackupTo(Place::UsbDrive)]));
+    // The images kept: choose one, then write it back or delete it.
+    let y = widgets::section(&mut c, t, f, places.bottom, l.among("已有的镜像", "已有的映像檔", "Images kept"));
+    let y = match &s.image_copies {
+        None => widgets::footnote(&mut c, t, f, y, l.among("正在读取", "正在讀取", "Reading")),
+        Some(Err(error)) => widgets::footnote(&mut c, t, f, y, error),
+        Some(Ok(list)) if list.is_empty() => widgets::footnote(&mut c, t, f, y, l.among("这里还没有镜像", "這裡還沒有映像檔", "No images here yet")),
+        Some(Ok(list)) => {
+            let details: Vec<String> = list.iter().map(|copy| image_copy_note(l, copy)).collect();
+            let rows: Vec<Row> = list
+                .iter()
+                .zip(&details)
+                .enumerate()
+                .map(|(k, (copy, detail))| Row::new(&copy.partition).subtitle(detail).trail(Trail::Check(s.image_pick == Some(k))))
+                .collect();
+            let found = widgets::list(&mut c, t, f, y, &rows);
+            out.extend(hits(&found.rows, &(0..list.len()).map(Action::ImagePick).collect::<Vec<_>>()));
+            found.bottom
+        }
+    };
+    // What the one swipe does.
+    let y = widgets::section(&mut c, t, f, y, l.among("对选中的镜像", "對選中的映像檔", "With the image chosen"));
+    let choices = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(l.among("写回它的分区", "寫回它的分割區", "Write it back"))
+                .subtitle(l.among("整份核对过再写，核对不过就不写", "整份核對過再寫，核對不過就不寫", "Checked whole before anything is written"))
+                .trail(Trail::Check(s.image_action == ImageAction::Restore)),
+            Row::new(l.among("删除这份镜像", "刪除這份映像檔", "Delete it")).trail(Trail::Check(s.image_action == ImageAction::Delete)),
+        ],
+    );
+    out.extend(hits(
+        &choices.rows,
+        &[Action::ImageAction(ImageAction::Restore), Action::ImageAction(ImageAction::Delete)],
+    ));
+    // Read again: an image copied in from a computer shows without leaving
+    // the page.
+    let again = widgets::list(
+        &mut c,
+        t,
+        f,
+        choices.bottom,
+        &[Row::new(l.among("重新读取镜像", "重新讀取映像檔", "Read the images again")).icon(BLUE, Icon::Restore)],
+    );
+    out.extend(hits(&again.rows, &[Action::ImageRefresh]));
+    let y = widgets::footnote(
+        &mut c,
+        t,
+        f,
+        again.bottom + t.m.card_gap,
+        l.among(
+            "导出会写进 Skyward/backup，并在旁边留一份 sha256；写回之前整份核对一遍。",
+            "匯出會寫進 Skyward/backup，並在旁邊留一份 sha256；寫回之前整份核對一遍。",
+            "Exports go into Skyward/backup with a sha256 beside them, and are checked whole before they are written back.",
+        ),
+    );
+    let which = match s.image_action {
+        ImageAction::Restore => Confirm::ImageRestore,
+        ImageAction::Delete => Confirm::ImageDelete,
+    };
+    let (label, danger) = confirm_label(which, s);
+    let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
+    out.push(Hit { rect: track, action: Action::Confirm(which) });
+    Frame::new(t, fit(c, t, track.y + track.h), out, l.among("镜像备份", "映像檔備份", "Partition images"), top)
+}
+
+/// The note under a partition on the export list: how big it is, and, for
+/// `super`, what it holds.
+fn image_size_note(l: Lang, name: &str, size: u64) -> String {
+    if name == "super" {
+        format!(
+            "{} \u{b7} {}",
+            fmt::bytes(size),
+            l.among("共享分区，包含双槽逻辑分区", "共用分割區，包含雙槽邏輯分割區", "Shared, holds both slots' logical partitions")
+        )
+    } else {
+        fmt::bytes(size)
+    }
+}
+
+/// The note under an image: how big, when it was written, and whether it has
+/// a checksum.
+fn image_copy_note(l: Lang, copy: &ImageCopy) -> String {
+    let checked = if copy.sha256.is_some() {
+        l.among("有校验", "有核對", "checked")
+    } else {
+        l.among("无校验", "無核對", "no checksum")
+    };
+    format!("{} \u{b7} {} \u{b7} {checked}", fmt::bytes(copy.size), date_of(copy.made))
+}
+
+/// Seconds written `YYYY-MM-DD HH:MM` (in UTC); a single dash where they
+/// cannot be read.
+fn date_of(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "\u{2014}".to_string();
+    }
+    let days = seconds / 86_400;
+    let rest = seconds % 86_400;
+    let (mut year, mut day) = (1970i64, days);
+    loop {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let length = if leap { 366 } else { 365 };
+        if day < length {
+            break;
+        }
+        day -= length;
+        year += 1;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 0;
+    while month < 12 && day >= months[month] {
+        day -= months[month];
+        month += 1;
+    }
+    format!("{year:04}-{:02}-{:02} {:02}:{:02}", month + 1, day + 1, rest / 3600, rest % 3600 / 60)
 }
 
 #[cfg(test)]

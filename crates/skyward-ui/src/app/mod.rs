@@ -33,6 +33,7 @@ use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Joined, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Overview, Who};
 use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
+use std::path::PathBuf;
 
 mod act;
 mod backup;
@@ -49,6 +50,7 @@ mod manager;
 mod modules;
 mod mount;
 mod nav;
+mod partitions;
 mod power;
 mod prefs;
 mod reboot;
@@ -138,6 +140,12 @@ pub enum Screen {
     /// One of them: what it holds, and what to do to it, with a swipe to
     /// do it.
     Filesystem,
+    /// The partitions in `by-name`, with their sizes, one of them chosen to
+    /// be exported as an image.
+    Partitions,
+    /// The images kept: export a partition, write an image back into its
+    /// partition, or delete one.
+    ImageBackup,
     /// Work on whole partitions under way, and how it ended: the
     /// filesystem page's, or what the system asked for before the recovery
     /// started.
@@ -242,6 +250,10 @@ pub enum Confirm {
     InstallSystem,
     /// Take the module the page shows away at the next start.
     DeleteModule,
+    /// Write the image chosen back into its partition; a swipe confirms.
+    ImageRestore,
+    /// Delete the image chosen; a swipe confirms.
+    ImageDelete,
 }
 
 /// What a control does when touched.
@@ -411,6 +423,19 @@ pub enum Action {
     ModuleRemove(usize),
     /// Install the file the file page shows as a module.
     InstallAsModule,
+    /// Read the partitions for the partitions page, telling them with
+    /// [`App::set_partitions`].
+    ReadPartitions,
+    /// Choose the partition at this place in the list to export.
+    PickDump(usize),
+    /// Export the chosen partition as an image into the place chosen.
+    DumpNow,
+    /// Read the images kept again.
+    ImageRefresh,
+    /// Choose the image at this place in the list.
+    ImagePick(usize),
+    /// Choose what the images page's one slider does.
+    ImageAction(ImageAction),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -583,6 +608,22 @@ pub enum Effect {
     /// Read the partitions for the filesystem page, which has just opened,
     /// telling them with [`App::set_filesystems`].
     ReadFilesystems,
+    /// Read the partitions in `by-name`, telling them with
+    /// [`App::set_partitions`].
+    ReadPartitions,
+    /// Write the partition `name` out as an image at `path`, telling where
+    /// with [`App::dump_done`].
+    DumpImage { name: String, path: PathBuf },
+    /// Look for images kept in `storage` and on `usb`, telling what is found
+    /// with [`App::set_images`].
+    FindImages { storage: bool, usb: bool },
+    /// Write the image `file` back into its partition `partition`, checking
+    /// it against `sha256` where there is one, telling how it went with
+    /// [`App::image_restored`].
+    RestoreImage { place: Place, file: String, partition: String, sha256: Option<String> },
+    /// Delete the image `file` of `place`, telling how it went with
+    /// [`App::image_deleted`].
+    DeleteImageBackup { place: Place, file: String },
     /// Do `action` to the filesystem page's partition by its name, telling
     /// how it goes with [`App::part_work_started`], [`App::part_listed`],
     /// [`App::part_at`], [`App::part_ended`] and [`App::part_work_ended`];

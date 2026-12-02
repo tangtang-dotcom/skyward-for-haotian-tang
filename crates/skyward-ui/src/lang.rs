@@ -89,6 +89,24 @@ impl Lang {
     }
 }
 
+/// A sentence in the page's language, its `{value}`s filled as [`format!`]
+/// fills them, for the pages this recovery adds itself:
+/// `tr!(l, "挂载 {base} 失败", "掛載 {base} 失敗", "Couldn't mount {base}")`.
+///
+/// The languages are cut to the three kinds of text the pages write — the
+/// two scripts of Chinese and English — and every other language reads the
+/// English, as [`Lang::among`] has it.
+#[macro_export]
+macro_rules! tr {
+    ($l:expr, $hans:literal, $hant:literal, $en:literal $(,)?) => {
+        match $l {
+            $crate::lang::Lang::Hans => format!($hans),
+            $crate::lang::Lang::Hant => format!($hant),
+            _ => format!($en),
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

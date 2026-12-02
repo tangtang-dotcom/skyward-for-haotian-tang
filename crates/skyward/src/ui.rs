@@ -39,7 +39,7 @@ use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, ChargeMode, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
+    FileRow, FileTask, FsAction, FsRow, Have, Held, ImageCopy, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
     RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
     INSTALL_UNFINISHED, USB_DRIVE,
 };
@@ -511,6 +511,105 @@ fn delete_backup(place: Place, folder: &Path) -> Result<()> {
         return read_only;
     }
     deleted
+}
+
+/// Every partition in `by-name`, with the size of the block device behind it.
+fn read_partitions() -> Result<Vec<(String, u64)>> {
+    let mut out = Vec::new();
+    for p in skyward_block::list_by_name(skyward_block::BY_NAME)? {
+        out.push((p.name, skyward_block::size_bytes(&p.path).unwrap_or(0)));
+    }
+    Ok(out)
+}
+
+/// Copy one partition's bytes into `path`, a chunk at a time.
+fn dump_partition(name: &str, path: &Path) -> Result<()> {
+    use std::io::{Read, Write};
+    let src = Path::new(skyward_block::BY_NAME).join(name);
+    let size = skyward_block::size_bytes(&src)?;
+    let mut from = fs::File::open(&src).with_context(|| format!("open {}", src.display()))?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+    }
+    let mut to = fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let want = (buf.len() as u64).min(left) as usize;
+        let n = from.read(&mut buf[..want]).with_context(|| format!("read {}", src.display()))?;
+        if n == 0 {
+            break;
+        }
+        to.write_all(&buf[..n]).with_context(|| format!("write {}", path.display()))?;
+        left -= n as u64;
+    }
+    to.sync_all()?;
+    Ok(())
+}
+
+/// The folder images go in and are found in, in `place`.
+fn images_in(place: Place) -> PathBuf {
+    in_place(place, skyward_backup::image::FOLDER)
+}
+
+/// The images kept in the places asked, the page showing what is found.
+fn find_images(app: &mut App, storage: bool, usb: bool) {
+    let mut found: Vec<ImageCopy> = Vec::new();
+    let mut refused = None;
+    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb)] {
+        if !look {
+            continue;
+        }
+        match skyward_backup::image::copies(&images_in(place)) {
+            Ok(list) => found.extend(list.into_iter().map(|copy| ImageCopy {
+                partition: copy.partition,
+                file: copy.file,
+                size: copy.size,
+                sha256: copy.sha256,
+                made: copy.made,
+            })),
+            Err(e) => refused = Some(format!("{e:#}")),
+        }
+    }
+    match refused {
+        Some(why) => app.set_images(Err(why)),
+        None => app.set_images(Ok(found)),
+    }
+}
+
+/// Delete one image in `place`; a USB drive, shown read-only, is made
+/// writable for it and read-only again after.
+fn delete_image(place: Place, file: &str) -> Result<()> {
+    let root = images_in(place);
+    let copy = skyward_backup::image::Copy {
+        partition: file.strip_suffix(".img").unwrap_or(file).to_string(),
+        file: file.to_string(),
+        size: 0,
+        sha256: None,
+        made: 0,
+    };
+    let drive = Path::new(USB_DRIVE);
+    if place == Place::UsbDrive {
+        skyward_block::mount::remount_writable(drive, true)?;
+    }
+    let deleted = skyward_backup::image::delete(&root, &copy);
+    if place == Place::UsbDrive {
+        let read_only = skyward_block::mount::remount_writable(drive, false);
+        deleted?;
+        return read_only;
+    }
+    deleted
+}
+
+/// Write one image back into its partition, the whole thing checked first;
+/// returns the partition it went into.
+fn restore_image(place: Place, file: &str, partition: &str, sha256: Option<&str>) -> Result<String> {
+    let image = images_in(place).join(file);
+    let into = Path::new(skyward_block::BY_NAME).join(partition);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let _ = skyward_sys::kmsg(&format!("image {} back into {}", image.display(), into.display()));
+    skyward_backup::image::write_back(&image, &into, sha256, &stop, &mut |_, _| {})?;
+    Ok(partition.to_string())
 }
 
 /// How backing up or restoring ended, as its page tells it.
@@ -2931,6 +3030,22 @@ impl Pages<'_> {
             Effect::StopRelabel => self.relabeler.as_ref().context("there is no relabeling to stop")?.stop(),
             // Partitions that cannot be read are the page's to say.
             Effect::ReadFilesystems => self.app.set_filesystems(read_filesystems().map_err(|e| format!("{e:#}"))),
+            Effect::ReadPartitions => self.app.set_partitions(read_partitions().map_err(|e| format!("{e:#}"))),
+            Effect::DumpImage { name, path } => {
+                let done = dump_partition(&name, &path).map(|_| path.display().to_string()).map_err(|e| format!("{e:#}"));
+                self.app.dump_done(done, now);
+            }
+            Effect::FindImages { storage, usb } => find_images(&mut self.app, storage, usb),
+            Effect::RestoreImage { place, file, partition, sha256 } => {
+                let done = restore_image(place, &file, &partition, sha256.as_deref()).map_err(|e| format!("{e:#}"));
+                self.app.image_restored(done, now);
+            }
+            Effect::DeleteImageBackup { place, file } => {
+                let done = delete_image(place, &file).map_err(|e| format!("{e:#}"));
+                self.app.image_deleted(done, now);
+                let (storage, usb) = self.app.image_places();
+                find_images(&mut self.app, storage, usb);
+            }
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify } => self.back_up(parts, place, compress, verify, now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,

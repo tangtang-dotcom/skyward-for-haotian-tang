@@ -82,6 +82,38 @@ pub struct ModuleRow {
     pub pending: bool,
 }
 
+/// Where partition images go, from the top of the place they are kept in.
+///
+/// It is the same folder as `skyward-backup`'s `image::FOLDER`: that crate
+/// does the reading and writing at run time, this only spells the path out
+/// for it, so the two literals must agree.
+pub const IMAGE_FOLDER: &str = "Skyward/backup";
+
+/// A partition's bare image backup: the pages take its metadata alone and
+/// never read what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageCopy {
+    /// The partition's name, as the file name carries it.
+    pub partition: String,
+    /// The file name, `.img` with it: writing back and deleting both find
+    /// it by this.
+    pub file: String,
+    pub size: u64,
+    /// What the checksum beside it says; empty where there is no such file.
+    pub sha256: Option<String>,
+    /// When it was written, by the second; 0 where that cannot be read.
+    pub made: i64,
+}
+
+/// What the one slider on the images page does: write a partition back, or
+/// delete the image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageAction {
+    #[default]
+    Restore,
+    Delete,
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -312,6 +344,17 @@ pub struct State {
     /// The battery temperature, in whole degrees Celsius, past which the
     /// charge is stepped down.
     pub thermal_limit: u8,
+    /// The partitions read from `by-name`, with their sizes, or why they
+    /// could not be read.
+    pub partitions: Option<Result<Vec<(String, u64)>, String>>,
+    /// The partition chosen to export, by its place in the list.
+    pub dump_pick: Option<usize>,
+    /// The images found, or why they could not be read.
+    pub image_copies: Option<Result<Vec<ImageCopy>, String>>,
+    /// The image chosen on the images page, by its place in the list.
+    pub image_pick: Option<usize>,
+    /// What the images page's one slider does.
+    pub image_action: ImageAction,
 }
 
 impl Default for State {
@@ -416,6 +459,11 @@ impl Default for State {
             charge_mode: ChargeMode::default(),
             thermal_guard: true,
             thermal_limit: THERMAL_LIMIT_DEFAULT,
+            partitions: None,
+            dump_pick: None,
+            image_copies: None,
+            image_pick: None,
+            image_action: ImageAction::Restore,
         }
     }
 }
