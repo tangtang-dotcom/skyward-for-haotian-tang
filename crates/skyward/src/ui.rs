@@ -3440,24 +3440,190 @@ impl Pages<'_> {
         Ok(())
     }
 
+    fn paste_many(&mut self, op: FileOp, paths: Vec<String>, into: String, clash: Option<ClashChoice>, now: u64) -> Result<()> {
+        ensure!(self.worker.is_none(), "work on files is under way already");
+        let sources: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let clash = match clash {
+            Some(choice) => clash_rule(choice),
+            None => match skyward_files::clashes(&sources, Path::new(&into)) {
+                Ok(taken) if taken.is_empty() => skyward_files::Clash::Refuse,
+                Ok(taken) => {
+                    let names = taken.iter().map(|t| t.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect();
+                    let first = paths.first().cloned().unwrap_or_default();
+                    self.app.file_clash(op, first, into, names);
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.app.report(&format!("{e:#}"), now);
+                    return Ok(());
+                }
+            },
+        };
+        let ownership = match ownership(Path::new(&into)) {
+            Ok(ownership) => ownership,
+            Err(e) => {
+                self.app.report(&format!("{e:#}"), now);
+                return Ok(());
+            }
+        };
+        let to = PathBuf::from(&into);
+        let first = paths.first().cloned().unwrap_or_default();
+        let (task, shown) = match op {
+            FileOp::Copy => (filework::Task::Copy { from: sources, into: to, clash, ownership }, FileTask::Copy { path: first, into }),
+            FileOp::Move => (filework::Task::Move { from: sources, into: to, clash, ownership }, FileTask::Move { path: first, into }),
+        };
+        self.worker = Some(filework::Worker::start(task)?);
+        self.app.file_job_started(shown);
+        Ok(())
+    }
     fn effect(&mut self, fx: Effect, now: u64) -> Result<Vec<Effect>> {
         let cfg = self.cfg;
         match fx {
-            // s17 新 UI 的这些 Effect 暂以空实现接入，保证骨架先可编译；
-            // 壁纸/布局/OTG/多选等随后按完整实现补齐（见 goal）。
-            Effect::PasteMany { .. } => {}
-            Effect::DeleteMany(_) => {}
-            Effect::ReadOtg(_) => {}
-            Effect::ExportLayout => {}
-            Effect::ReadLayouts => {}
-            Effect::ImportLayout { .. } => {}
-            Effect::ExportLayoutTo { .. } => {}
-            Effect::ReadWallpaper => {}
-            Effect::ClearWallpaper => {}
-            Effect::ListWallpapers { .. } => {}
-            Effect::Remember(_) => {}
-            Effect::WlanStatic { .. } => {}
-            Effect::WlanDhcp => {}
+            Effect::PasteMany { op, paths, into, clash } => self.paste_many(op, paths, into, clash, now)?,
+            Effect::DeleteMany(paths) => {
+                ensure!(self.worker.is_none(), "work on files is under way already");
+                let first = paths.first().cloned().unwrap_or_default();
+                let all: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+                self.worker = Some(filework::Worker::start(filework::Task::Delete { paths: all })?);
+                self.app.file_job_started(FileTask::Delete { path: first });
+            }
+            Effect::ReadOtg(folder) => list_otg(&mut self.app, folder)?,
+            Effect::ExportLayout => {
+                let layout = skyward_ui::layout::Layout::of(&self.app.state);
+                let into = Path::new(skyward_crypto::data::SDCARD).join(STORAGE_SKYWARD);
+                let outcome = write_layout(&layout, &into, self.app.state.zone())
+                    .map(|path| path.display().to_string())
+                    .map_err(|e| format!("{e:#}"));
+                self.app.layout_exported(outcome, now);
+                let listed = read_layouts(&into).map_err(|e| format!("{e:#}"));
+                self.app.layouts_listed(listed, now);
+            }
+            Effect::ReadLayouts => {
+                let into = Path::new(skyward_crypto::data::SDCARD).join(STORAGE_SKYWARD);
+                let listed = read_layouts(&into).map_err(|e| format!("{e:#}"));
+                self.app.layouts_listed(listed, now);
+            }
+            Effect::ImportLayout { path } => {
+                let outcome = (|| -> Result<()> {
+                    let text = fs::read_to_string(&path).with_context(|| format!("read {path}"))?;
+                    let layout = skyward_ui::layout::Layout::from_json(&text)?;
+                    layout.apply(&mut self.app.state);
+                    Ok(())
+                })()
+                .map_err(|e| format!("{e:#}"));
+                self.app.layout_imported(outcome, now);
+            }
+            Effect::ExportLayoutTo { path } => {
+                let layout = skyward_ui::layout::Layout::of(&self.app.state);
+                let outcome = write_layout(&layout, Path::new(&path), self.app.state.zone())
+                    .map(|written| written.display().to_string())
+                    .map_err(|e| format!("{e:#}"));
+                self.app.layout_exported(outcome, now);
+                let into = Path::new(skyward_crypto::data::SDCARD).join(STORAGE_SKYWARD);
+                let listed = read_layouts(&into).map_err(|e| format!("{e:#}"));
+                self.app.layouts_listed(listed, now);
+            }
+            // 内置壁纸是算出来的，不是文件：直接生成，没有磁盘、没有 FUSE
+            // （2026-11-28）。整屏算一次约几十毫秒，放在这里可以接受。
+            Effect::ReadWallpaper => {
+                let (w, h) = self.app.panel_size();
+                // 主人自己文件夹里的那张优先（2026-11-28）。
+                if let Some(path) = self.app.state.wallpaper_file.clone() {
+                    let began = std::time::Instant::now();
+                    let read = read_wallpaper_file(&path, w, h);
+                    let ok = read.is_ok();
+                    skyward_sys::kmsg(&format!(
+                        "wallpaper: {path} loaded in {} ms ({}×{}, ok={ok})",
+                        began.elapsed().as_millis(),
+                        w,
+                        h
+                    ))?;
+                    let actual = read.as_ref().ok().map(|(_, at)| at.clone());
+                    if actual.is_none() {
+                        // 读不出来时 `wallpaper_read` 会把路径清掉，解锁页那份旧图
+                        // 也一并清掉，免得开锁时又冒出来。
+                        forget_unlock_wallpaper();
+                    } else {
+                        GAVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.app.wallpaper_read(read.map(|(paper, _)| paper), now);
+                    if let Some(actual) = actual {
+                        keep_for_unlock(&actual);
+                    }
+                } else {
+                    self.app.state.wallpaper_paper = None;
+                    self.app.refresh();
+                }
+            }
+            Effect::ClearWallpaper => {
+                forget_unlock_wallpaper();
+                self.app.refresh();
+            }
+            // 把主人指定的壁纸文件夹列一遍：只读名字、不逐条 stat ——
+            // /sdcard 是 FUSE，一条一个来回就是几秒的卡死（2026-11-28）。
+            Effect::ListWallpapers { create } => {
+                let dir = self.app.state.wallpaper_dir.clone();
+                let (files, note) = match list_wallpapers(&dir, create) {
+                    Ok(files) => (files, None),
+                    Err(why) => (Vec::new(), Some(why)),
+                };
+                skyward_sys::kmsg(&format!(
+                    "wallpapers in {dir}: {} (tried {:?}, note: {note:?})",
+                    files.len(),
+                    wallpaper_dirs(&dir)
+                ))?;
+                let count = files.len();
+                self.app.wallpaper_files(files.clone(), note);
+                // 缩略图只在「图变了」的时候解：打字途中每敲一个字母都会发一次
+                // 列目录，同一批图重解一遍就是白烧几百毫秒，而 FUSE 上的读
+                // 一次就是几秒的卡（2026-11-30）。
+                if files != self.listed_wallpapers {
+                    self.listed_wallpapers = files.clone();
+                    // 顺手把前八张的缩略图解出来：页面只读缓存，重画时不再碰磁盘
+                    // （2026-11-28）。
+                    let (w, _) = self.app.panel_size();
+                    let tw = (w / 2 - 40).max(80);
+                    let th = (tw * 72 / 100).max(56);
+                    for (at, path) in files.iter().take(8).enumerate() {
+                        match skyward_ui::wallpaper::Wallpaper::read(Path::new(path), tw, th) {
+                            Ok(paper) => self.app.thumb_ready(at, paper),
+                            Err(e) => {
+                                skyward_sys::kmsg(&format!("a wallpaper thumbnail was not read: {e:#}"))?;
+                            }
+                        }
+                    }
+                    skyward_sys::kmsg(&format!("wallpaper thumbnails: {} of {count}", count.min(8)))?;
+                }
+            }
+            Effect::Remember(on) => {
+                self.app.state.remember = on;
+                if !on {
+                    self.remembered = None;
+                    match crate::remember::forget() {
+                        Ok(()) => skyward_sys::kmsg("the screen lock kept is forgotten, and none is kept from now on")?,
+                        Err(e) => skyward_sys::kmsg(&format!("the screen lock kept was not forgotten: {e:#}"))?,
+                    }
+                    // A mark, so the switch stays off at the next start even
+                    // with no lock kept to say so.
+                    let _ = crate::remember::opt_out();
+                } else {
+                    let _ = crate::remember::opt_in();
+                    skyward_sys::kmsg("the screen lock is kept once it opens the user's files")?;
+                }
+            }
+            Effect::WlanStatic { address, mask, gateway, dns } => {
+                skyward_sys::kmsg(&format!(
+                    "the address {address} ({mask}) through {gateway} is set by hand, and {dns:?} is asked for names"
+                ))?;
+                wlan_worker(&self.wlan)?.send(wlan::Command::Static(wlan::Static { address, mask, gateway, dns }))
+            }
+            Effect::WlanDhcp => {
+                skyward_sys::kmsg("the address is asked for over DHCP again")?;
+                wlan_worker(&self.wlan)?.send(wlan::Command::Dhcp)
+            }
+            // The folder the file manager shows is served to a browser on the
+            // network the phone joined, so a computer moves files in and out
+            // without a cable.
             // Leaving is the user's answer to whatever the request
             // still kept in misc asked.
             Effect::Reboot(target) => {
@@ -4549,3 +4715,195 @@ fn export_apk(from: &str, name: &str) -> Result<PathBuf> {
     file.sync_all().with_context(|| format!("write {}", dest.display()))?;
     Ok(dest)
 }
+
+const STORAGE_SKYWARD: &str = "Skyward";
+
+fn forget_unlock_wallpaper() {
+    GAVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+    for target in UNLOCK_WALLPAPERS {
+        match std::fs::remove_file(target) {
+            Ok(()) => {
+                let _ = skyward_sys::kmsg(&format!("the kept wallpaper at {target} is removed"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("cannot remove {target}: {e}"));
+            }
+        }
+    }
+}
+
+fn keep_for_unlock(path: &str) {
+    if GAVE_UP.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    for target in UNLOCK_WALLPAPERS {
+        let dir = Path::new(target).parent().unwrap_or(Path::new("/persist"));
+        if std::fs::create_dir_all(dir).is_err() {
+            continue;
+        }
+        // 已经是同一张就不必再拷一遍（每次开机都拷 4 MB 不值）。
+        let same = std::fs::metadata(target)
+            .ok()
+            .is_some_and(|kept| kept.len() == bytes && bytes > 0);
+        if same {
+            return;
+        }
+        match std::fs::copy(path, target) {
+            Ok(_) => {
+                let _ = skyward_sys::kmsg(&format!("the wallpaper is kept at {target} for the unlock page"));
+                return;
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("{target} is not written: {e}"));
+            }
+        }
+    }
+    GAVE_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = skyward_sys::kmsg("no place to keep the unlock wallpaper: the unlock page will have none");
+}
+
+fn list_otg(app: &mut App, folder: String) -> Result<()> {
+    let files = read_folder(&in_place(Place::UsbDrive, &folder)).map_err(|e| format!("{e:#}"));
+    app.set_otg(folder, files, unix_now()?);
+    Ok(())
+}
+
+fn list_wallpapers(dir: &str, create: bool) -> Result<Vec<String>, String> {
+    let candidates = wallpaper_dirs(dir);
+    if candidates.is_empty() {
+        return Err("还没设壁纸文件夹".to_string());
+    }
+    // 按**文件名**去重：`/sdcard` 常常就是 `/storage/emulated/0` 的软链，
+    // 同一张图会以两种前缀各列一次，按路径字符串去重是去不掉的
+    // （2026-11-28 真机：同一张 default_wallpaper.jpg 列了两条）。
+    let mut by_name: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut any = false;
+    for c in &candidates {
+        if !Path::new(c.as_str()).is_dir() {
+            continue;
+        }
+        any = true;
+        if let Ok(found) = scan_wallpapers(c) {
+            for path in found {
+                let name = path.rsplit('/').next().unwrap_or(&path).to_lowercase();
+                by_name.entry(name).or_insert(path);
+            }
+        }
+    }
+    if !any {
+        // 一个都不在。只有「定下来」的那一次（按确认并读取、或从这一页退回去）
+        // 才真的建目录：打字途中的每次列目录都是只读的，不然每敲一个字母就
+        // 把当时的前缀建出来（2026-11-29 主人）。
+        if !create {
+            // 打字途中：还没输完的路径当然不存在，这不是错，当作空文件夹，
+            // 页面显示「这里还没找到图」就好，别弹「不存在」吓人。
+            return Ok(Vec::new());
+        }
+        // 挑一个父目录确实存在的建出来（主人往里丢图就行，不用先去文件管理器
+        // 建目录）。
+        for c in &candidates {
+            let parent_ok = Path::new(c).parent().is_some_and(|p| p.is_dir());
+            if parent_ok && std::fs::create_dir_all(c).is_ok() {
+                return scan_wallpapers(c);
+            }
+        }
+        return Err(format!("这几个位置都读不了：{}", candidates.join("、")));
+    }
+    Ok(by_name.into_values().collect())
+}
+
+fn read_layouts(into: &Path) -> Result<Vec<skyward_ui::layout::File>> {
+    let mut out = Vec::new();
+    let Ok(dir) = fs::read_dir(into) else { return Ok(out) };
+    for entry in dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("layout-") || !name.ends_with(".json") {
+            continue;
+        }
+        let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        out.push(skyward_ui::layout::File { path: entry.path().display().to_string(), name, bytes });
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(out)
+}
+
+fn read_wallpaper_file(
+    path: &str,
+    w: u32,
+    h: u32,
+) -> Result<(skyward_ui::wallpaper::Wallpaper, String), String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let dir = path.trim_end_matches(name).trim_end_matches('/');
+    let mut tried: Vec<String> = Vec::new();
+    for candidate in wallpaper_dirs(dir) {
+        let full = format!("{candidate}/{name}");
+        if !Path::new(&full).is_file() {
+            tried.push(full);
+            continue;
+        }
+        match skyward_ui::wallpaper::Wallpaper::read(Path::new(&full), w, h) {
+            // 把**真正读到的那条路径**也交回去：留副本时要拷它，原始写法
+            // 在这个 recovery 里可能根本不存在（2026-11-28）。
+            Ok(paper) => return Ok((paper, full)),
+            Err(e) => tried.push(format!("{full}: {e:#}")),
+        }
+    }
+    Err(tried.join("；"))
+}
+
+fn scan_wallpapers(actual: &str) -> Result<Vec<String>, String> {
+    let listing = std::fs::read_dir(actual).map_err(|e| format!("读不了 {actual}：{e}"))?;
+    let mut out: Vec<String> = Vec::new();
+    for entry in listing.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let is_picture = name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".png");
+        if !is_picture {
+            continue;
+        }
+        out.push(entry.path().to_string_lossy().into_owned());
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn wallpaper_dirs(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let d = dir.trim().trim_end_matches('/');
+    if d.is_empty() {
+        return out;
+    }
+    let mut push = |p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    push(d.to_string());
+    for (from, to) in [
+        ("/storage/emulated/0", "/sdcard"),
+        ("/sdcard", "/storage/emulated/0"),
+        ("/storage/emulated/0", "/data/media/0"),
+        ("/sdcard", "/data/media/0"),
+    ] {
+        if let Some(rest) = d.strip_prefix(from) {
+            push(format!("{to}{rest}"));
+        }
+    }
+    out
+}
+
+fn write_layout(layout: &skyward_ui::layout::Layout, into: &Path, zone: &TimeZone) -> Result<PathBuf> {
+    let there = into.ancestors().find(|p| p.exists()).context("the root is always there")?;
+    let ownership = ownership(there)?;
+    skyward_files::make_folders(into, ownership)?;
+    let path = into.join(format!("layout-{}.json", skyward_ui::fmt::stamp(unix_now()?, zone)));
+    let mut file = skyward_files::make_file(&path, ownership)?;
+    file.write_all(layout.to_json().as_bytes()).with_context(|| format!("write {}", path.display()))?;
+    file.sync_all().with_context(|| format!("write {}", path.display()))?;
+    Ok(path)
+}
+
