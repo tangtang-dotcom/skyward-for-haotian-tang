@@ -77,7 +77,9 @@ impl Vibrator {
                 if let Ok(reply) = handle.transact(GET_INTERFACE_VERSION, &ask) {
                     let mut read = reply.read();
                     if status::ok(&mut read).is_ok() {
-                        version = read.i32();
+                        if let Ok(v) = read.i32() {
+                            version = v;
+                        }
                     }
                 }
                 self.version.store(version, Ordering::Relaxed);
