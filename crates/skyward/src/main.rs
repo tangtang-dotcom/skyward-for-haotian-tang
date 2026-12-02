@@ -761,7 +761,7 @@ echo "exit=$?" >>/mnt/vendor/persist/vib.err
                     let _ = std::fs::set_permissions(launch, perm);
                 }
             }
-            let started = cfg.services.iter().any(|s| s.path.contains("vibratorfeature"));
+            let started = cfg.services.iter().any(|s| s.path.contains("vib-launch") || s.path.contains("vibratorfeature"));
             let _ = skyward_sys::kmsg(&format!(
                 "the vibrator HAL is {} in this start's services; its calibration nodes are opened",
                 if started { "listed" } else { "NOT" }
