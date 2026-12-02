@@ -1,6 +1,9 @@
 //! The picture the phone's own system shows for its owner, read from the
 //! user's photo and cut to the circle the pages draw it in.
 
+// 从 s17 原样搬来，以下都是纯风格 lint（多余 as / chunks_exact / is_multiple_of），放过。
+#![allow(clippy::unnecessary_cast, clippy::chunks_exact_to_as_chunks, clippy::manual_is_multiple_of)]
+
 use anyhow::{anyhow, ensure, Context, Result};
 use std::path::Path;
 

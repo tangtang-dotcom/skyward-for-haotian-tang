@@ -1,6 +1,6 @@
 //! What a control does once it is tapped, typed on or swiped.
 
-#![allow(clippy::collapsible_if)]
+#![allow(clippy::collapsible_if, clippy::if_same_then_else)]
 use super::*;
 use crate::tr;
 
