@@ -1171,14 +1171,21 @@ impl App {
         let strip = frame.pinned.as_ref().map(|p| (p, pinned_top(t, p, offset)));
         shine(out, Group::Page);
         if bar > 0.0 {
-            // 有壁纸时把顶部遮罩减弱，让底下的壁纸透出来（近似"模糊但看得见背景"）；
-            // 没有壁纸仍按原来的实心遮罩。
-            let veil = if self.state.wallpaper_paper.is_some() { bar * 0.55 } else { bar };
-            match strip {
-                Some((p, top)) => widgets::strip_mask(out, t, frame.bg, veil, top.round(), top.round() + p.canvas.h as f32),
-                None => {
-                    let stops = if frame.hero.is_some() { &widgets::ABOUT_BAR_MASK[..] } else { &widgets::BAR_MASK[..] };
-                    widgets::bar_mask(out, t, stops, frame.bg, veil);
+            if self.state.wallpaper_paper.is_some() {
+                // 有壁纸：顶部做真正的毛玻璃（和下拉面板同一套 glass）。
+                // 先模糊+暗色 tint 顶部一条带，路径胶囊和标题随后再画在上面 → 背景是模糊的壁纸、文字清晰。
+                let lowest = match strip {
+                    Some((p, top)) => (top + p.canvas.h as f32).max(widgets::bar_bottom(t) + m.dp(20.0)),
+                    None => widgets::bar_bottom(t) + m.dp(20.0),
+                };
+                out.glass_round_rect_cheap(0.0, 0.0, out.w as f32, lowest, 0.0, m.dp(20.0), frame.bg.with_alpha(150));
+            } else {
+                match strip {
+                    Some((p, top)) => widgets::strip_mask(out, t, frame.bg, bar, top.round(), top.round() + p.canvas.h as f32),
+                    None => {
+                        let stops = if frame.hero.is_some() { &widgets::ABOUT_BAR_MASK[..] } else { &widgets::BAR_MASK[..] };
+                        widgets::bar_mask(out, t, stops, frame.bg, bar);
+                    }
                 }
             }
         }
