@@ -151,7 +151,14 @@ impl Haptics {
         if let Some((slot, _)) = playing.take() {
             erase(&self.dev, slot).context("take away the click still playing")?;
         }
-        let loaded = upload(&self.dev, &click, share).context("load the click")?;
+        let loaded = match upload(&self.dev, &click, share) {
+            Ok(loaded) => loaded,
+            Err(e) if matches!(click, Click::Kept(_)) => {
+                let _ = skyward_sys::kmsg(&format!("the kept waveform does not play ({e:#}); a made sine plays instead"));
+                upload(&self.dev, &Click::Made(NOMINAL_HZ), share).context("load the click")?
+            }
+            Err(e) => return Err(e).context("load the click"),
+        };
         play(&mut self.dev, loaded.slot).context("play the click")?;
         self.clicks += 1;
         let this = (loaded.slot, self.clicks);

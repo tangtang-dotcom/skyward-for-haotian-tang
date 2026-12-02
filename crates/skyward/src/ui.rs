@@ -1307,6 +1307,7 @@ struct Pages<'a> {
     haptics: Option<Haptics>,
     /// The phone's own vibrator service, which plays the tuned waveforms;
     /// the motor's own click below is the fallback while it is not up.
+    #[allow(dead_code)]
     vibrator: Option<Vibrator>,
     backlight: Backlight,
     keeper: Keeper,
@@ -1951,9 +1952,8 @@ impl<'a> Pages<'a> {
     /// up (the system's tuned waveform), else the motor's own click at the
     /// strength the settings say.
     fn click(&mut self) -> Result<()> {
-        if self.vibrator.as_ref().is_some_and(|v| v.click().is_ok()) {
-            return Ok(());
-        }
+        // 只用内核 FF（本机 RAM 波形/正弦）。HAL 会回 ok 却驱动不了电机
+        // （缺 OWT 波形 → "Failed to get user data"），所以不再走 HAL。
         if let Some(h) = &mut self.haptics {
             h.click(self.app.state.vibration)?;
         }
@@ -1963,9 +1963,6 @@ impl<'a> Pages<'a> {
     /// The motor's ticks of the screen going off: the system's own where the
     /// vibrator service is up, else the motor's force-feedback ticks.
     fn ticks(&mut self) -> Result<()> {
-        if self.vibrator.as_ref().is_some_and(|v| v.tick().is_ok()) {
-            return Ok(());
-        }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;
         }

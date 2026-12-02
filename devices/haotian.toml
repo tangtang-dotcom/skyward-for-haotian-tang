@@ -298,6 +298,8 @@ recovery = "657f3bed0afa0be2a9dbc07ed3d511c6acda4f82c2c5c99983b9c86d7d9358b7"
 # index: -1" in the kernel log): no click loads, and the recovery that asked
 # for one ends.
 [haptics]
+# 用内核驱动自带的 RAM 波形（cs40l26.bin 载入的 43 个本机调校波形）做点击，比正弦更接近原厂手感；载入失败会自动退回正弦。
+click = 0
 modules = ["cs40l26-core", "cs40l26-i2c"]
 resonance = "/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"
 firmware = [
