@@ -307,6 +307,17 @@ pub enum Confirm {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Open(Screen),
+    /// Change what the file manager sorts by, how, and whether folders stay on
+    /// top.
+    CycleSort,
+    ToggleSortOrder,
+    ToggleFoldersFirst,
+    /// 排序面板：开着，或者收起。
+    SortPanel(bool),
+    /// 按什么排。
+    SortTo(SortKey),
+    /// 升序还是降序。
+    SortDesc(bool),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
     /// behind.
@@ -639,6 +650,8 @@ pub enum Effect {
     /// Keep the control centre's tiles as they now lie, for the starts that
     /// follow.
     KeepTiles(Vec<Tile>),
+    /// Keep the file manager's order for the starts that follow.
+    KeepSort(SortKey, bool, bool),
     /// Switch the module `id` on or off, telling how it went by reading
     /// the modules again.
     ModuleSwitch(String, bool),

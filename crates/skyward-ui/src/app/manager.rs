@@ -88,6 +88,44 @@ pub struct FileJob {
     pub stopping: bool,
 }
 
+/// The order the file manager shows a folder's entries in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    #[default]
+    Name,
+    Size,
+    Modified,
+    Type,
+}
+
+/// Sort `rows` by `key`, folded over where `desc`, with folders first where
+/// asked; ties fall back to the name so the order is the same every time.
+pub fn sort_rows(rows: &mut [FileRow], key: SortKey, desc: bool, folders_first: bool) {
+    let folder = |r: &FileRow| matches!(r.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. }) && folders_first;
+    rows.sort_by(|a, b| {
+        let by_name = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let order = match key {
+            SortKey::Name => by_name,
+            SortKey::Size => a.size.cmp(&b.size).then(by_name),
+            SortKey::Modified => a.modified.cmp(&b.modified).then(by_name),
+            SortKey::Type => type_group(&a.name).cmp(&type_group(&b.name)).then(by_name),
+        };
+        let order = if desc { order.reverse() } else { order };
+        folder(b).cmp(&folder(a)).then(order)
+    });
+}
+
+/// What a name's extension makes of it, as sorting by type groups entries.
+fn type_group(name: &str) -> u8 {
+    match std::path::Path::new(name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("zip" | "apk" | "img" | "bin" | "tar" | "gz" | "xz" | "lz4") => 0,
+        Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "mp4" | "mkv" | "mov") => 1,
+        Some("txt" | "log" | "md" | "json" | "xml" | "prop" | "rc" | "sh") => 2,
+        Some(_) => 3,
+        None => 4,
+    }
+}
+
 /// An entry of a folder, as the file manager lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRow {
@@ -288,6 +326,13 @@ impl App {
         self.show_folder(Screen::Files, folder, files, listed);
     }
 
+    /// The runtime was asked for `folder` and is reading it on a thread of
+    /// its own: it becomes the folder shown at once, still empty, until the
+    /// reading comes.
+    pub fn listing_started(&mut self, folder: String) {
+        self.show_folder(Screen::Files, folder, Ok(Vec::new()), 0);
+    }
+
     /// The runtime listed a folder of `place` at `listed`, its path from
     /// the place's top, or could not: it becomes the folder shown to choose
     /// a file to install in, with what it holds that may be installed.
@@ -335,6 +380,16 @@ impl App {
         self.arrive_at(page)
     }
 
+    /// Sort the folder the file manager shows again, as the sort row changed
+    /// what it is sorted by.
+    pub(super) fn resort_files(&mut self) {
+        let (key, desc, folders_first) = (self.state.sort, self.state.sort_desc, self.state.folders_first);
+        if let Ok(entries) = &mut self.state.files.entries {
+            sort_rows(entries, key, desc, folders_first);
+        }
+        self.refresh();
+    }
+
     /// `folder` becomes the one the list on page `screen` shows. A folder
     /// gone back up to shows where it was left, as the stock file manager
     /// does; any other starts from its top.
@@ -367,6 +422,14 @@ impl App {
         {
             *file = listed.clone();
         }
+        // The entries are shown in the order the page keeps: the file manager's
+        // own, which the sort row changes and the starts remember.
+        let files = files.map(|mut entries| {
+            if screen == Screen::Files {
+                sort_rows(&mut entries, self.state.sort, self.state.sort_desc, self.state.folders_first);
+            }
+            entries
+        });
         let shown = self.state.folder_mut(screen);
         shown.path = folder;
         shown.entries = files;

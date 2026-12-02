@@ -20,6 +20,8 @@ mod portal;
 #[cfg(target_os = "android")]
 mod fetch;
 #[cfg(target_os = "android")]
+mod listing;
+#[cfg(target_os = "android")]
 mod haptics;
 #[cfg(target_os = "android")]
 mod input;
@@ -53,6 +55,8 @@ mod secure;
 mod services;
 #[cfg(target_os = "android")]
 mod settings;
+#[cfg(target_os = "android")]
+mod sortmem;
 #[cfg(target_os = "android")]
 mod systems;
 #[cfg(target_os = "android")]

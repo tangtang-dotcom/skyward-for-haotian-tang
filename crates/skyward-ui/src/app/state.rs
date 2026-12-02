@@ -264,6 +264,12 @@ pub struct State {
     pub held: Option<Action>,
     /// The folder the file manager shows.
     pub files: Folder,
+    /// The order the file manager shows entries in, kept between starts.
+    /// 排序那一组收进了面板里：面板开着没有。
+    pub sort_panel: bool,
+    pub sort: SortKey,
+    pub sort_desc: bool,
+    pub folders_first: bool,
     /// The folder of internal storage a file to install is chosen in, its
     /// path from the top of the storage.
     pub storage: Folder,
@@ -529,6 +535,10 @@ impl Default for State {
             ime: crate::pinyin::Composition::default(),
             held: None,
             files: Folder::new("/"),
+            sort_panel: false,
+            sort: SortKey::Name,
+            sort_desc: false,
+            folders_first: true,
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),

@@ -8,6 +8,7 @@ use crate::haptics::Haptics;
 use crate::relabel;
 use crate::root;
 use crate::input::{monotonic_ms, Event, Inputs};
+use crate::listing;
 use crate::merge;
 use crate::modules;
 use crate::partwork;
@@ -1065,6 +1066,47 @@ fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
     Ok(rows)
 }
 
+/// The folder `path` read on the background listing thread for the file page:
+/// each entry with its size and dates as `read_folder` gives, but without
+/// counting the entries inside each folder (that count is what makes /sdcard
+/// crawl on FUSE), and capped at 300 entries.
+pub(crate) fn read_folder_picker(path: &Path) -> Result<Vec<FileRow>> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let mut rows = Vec::new();
+    for entry in fs::read_dir(path).with_context(|| format!("read {}", path.display()))? {
+        if rows.len() >= 300 {
+            break;
+        }
+        let full = entry.with_context(|| format!("read {}", path.display()))?.path();
+        let meta = match fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e).with_context(|| format!("stat {}", full.display())),
+        };
+        let kind = if meta.file_type().is_symlink() {
+            let target = fs::read_link(&full).with_context(|| format!("read the link {}", full.display()))?;
+            let folder = match fs::metadata(&full) {
+                Ok(to) => to.is_dir(),
+                Err(e) if gone(&e) => false,
+                Err(e) => return Err(e).with_context(|| format!("follow {}", full.display())),
+            };
+            FileKind::Link { target: target.to_string_lossy().into_owned(), folder }
+        } else if meta.is_dir() {
+            // The entries inside are not counted here; the count is left for
+            // the page to fill in when a folder is opened.
+            FileKind::Folder { items: None }
+        } else if meta.is_file() {
+            FileKind::File
+        } else {
+            FileKind::Special
+        };
+        let name = full.file_name().with_context(|| format!("{} has no name", full.display()))?.to_string_lossy().into_owned();
+        rows.push(FileRow { name, kind, size: meta.len(), modified: meta.mtime(), mode: meta.mode(), uid: meta.uid(), gid: meta.gid() });
+    }
+    rows.sort_by_key(|r| (!matches!(r.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. }), r.name.to_lowercase()));
+    Ok(rows)
+}
+
 /// The slot's logical partitions and how each shows now, for the mount page.
 /// A mounted partition is in use when a program holds it, or when one of
 /// `services` this phone's build of the hardware runs is run from it: those
@@ -1400,6 +1442,8 @@ struct Pages<'a> {
     drive_at: Instant,
     /// 正在录的那一段；没有录时是 `None`。
     recorder: Option<skyward_ui::record::Recorder>,
+    /// 后台读文件页目录的线程；读着时是 `Some`。
+    lister: Option<listing::Listing>,
 }
 
 impl<'a> Pages<'a> {
@@ -1651,6 +1695,7 @@ impl<'a> Pages<'a> {
             seen: None,
             drive_at: Instant::now(),
             recorder: None,
+            lister: None,
         };
         // A kept credential is worth nothing unless the data partition is
         // opened for it: nothing else at a start asks for the owner's files,
@@ -1660,6 +1705,12 @@ impl<'a> Pages<'a> {
         if pages.app.state.remembered.is_some() && !skyward_block::mount::is_mount_point(Path::new(skyward_crypto::data::MOUNT))? {
             let _ = skyward_sys::kmsg("a kept credential is here, so the data partition is opened at this start");
             pages.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+        }
+        // The order the file manager was left in, kept from the last start.
+        if let Some((key, desc, folders)) = crate::sortmem::read() {
+            pages.app.state.sort = key;
+            pages.app.state.sort_desc = desc;
+            pages.app.state.folders_first = folders;
         }
         Ok(pages)
     }
@@ -1837,6 +1888,7 @@ impl<'a> Pages<'a> {
         self.installer_told(now)?;
         self.eraser_told(now)?;
         self.files_told(now)?;
+        self.listing_told()?;
         self.relabel_told(now);
         self.parts_told(now)?;
         self.backup_told(now);
@@ -2133,6 +2185,9 @@ impl<'a> Pages<'a> {
         }
         if let Some(w) = &self.magisk_worker {
             fds.push(w.fd());
+        }
+        if let Some(l) = &self.lister {
+            fds.push(l.fd());
         }
         if let Some(v) = &self.versions {
             fds.push(v.fd());
@@ -2485,6 +2540,34 @@ impl Pages<'_> {
             self.worker = None;
             let folder = self.app.state.files.path.clone();
             list(&mut self.app, folder)?;
+        }
+        Ok(())
+    }
+
+    /// What the background listing told: the folder the file manager asked
+    /// for becomes the one it shows, and the thread that read it ends.
+    fn listing_told(&mut self) -> Result<()> {
+        let mut came = Vec::new();
+        let mut ended = false;
+        if let Some(lister) = &self.lister {
+            came = lister.events();
+            ended = lister.ended();
+        }
+        for event in came {
+            match event {
+                listing::Event::Listed { folder, rows } => {
+                    if self.app.screen() == Screen::Files {
+                        self.app.set_files(folder.to_string_lossy().into_owned(), rows, unix_now()?);
+                    }
+                }
+            }
+        }
+        if ended {
+            if let Some(old) = self.lister.take() {
+                // Drop the ended thread off the loop, whose join would hold
+                // the page up while the phone's FUSE goes quiet.
+                std::thread::spawn(move || drop(old));
+            }
         }
         Ok(())
     }
@@ -3570,6 +3653,16 @@ impl Pages<'_> {
                 }
                 self.app.refresh();
             }
+            // Keep the file manager's order for the starts that follow.
+            Effect::KeepSort(key, desc, folders) => {
+                self.app.state.sort = key;
+                self.app.state.sort_desc = desc;
+                self.app.state.folders_first = folders;
+                match crate::sortmem::write(key, desc, folders) {
+                    Ok(()) => skyward_sys::kmsg("the file manager's order is kept for the starts that follow")?,
+                    Err(e) => skyward_sys::kmsg(&format!("the file manager's order is not kept: {e:#}"))?,
+                }
+            }
             Effect::ModuleRemove(id, on) => {
                 ensure!(self.modules_worker.is_none(), "a module is being installed already");
                 if let Err(e) = modules::remove(&id, on) {
@@ -3640,7 +3733,20 @@ impl Pages<'_> {
                     }
                 }
             },
-            Effect::ReadDir(folder) => list(&mut self.app, folder)?,
+            Effect::ReadDir(folder) => {
+                if self.app.screen() == Screen::Files {
+                    // The file page lists on a thread of its own so the page
+                    // answers while /sdcard is read; the last thread, if any,
+                    // is let go first.
+                    if let Some(old) = self.lister.take() {
+                        std::thread::spawn(move || drop(old));
+                    }
+                    self.lister = Some(listing::Listing::start(PathBuf::from(&folder))?);
+                    self.app.listing_started(folder);
+                } else {
+                    list(&mut self.app, folder)?;
+                }
+            }
             Effect::ReadPlace(place, folder) => list_place(&mut self.app, place, folder)?,
             Effect::Paste { op, path, into, clash } => self.paste(op, path, into, clash, now)?,
             Effect::Delete(path) => {

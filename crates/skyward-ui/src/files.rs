@@ -28,6 +28,12 @@ const ARROW_GAP_DP: f32 = 6.0;
 const ARROW_DP: f32 = 14.0;
 /// Where the first row starts on an unscrolled page.
 pub const ROWS_TOP_DP: f32 = 223.7;
+/// What a sort row under the path adds to the strip, and so pushes the list
+/// down by.
+pub const SORT_ROW_DP: f32 = 44.0;
+/// Where the first row starts when the strip shows a sort row under its path:
+/// the plain top plus the sort row.
+pub const LIST_TOP_DP: f32 = ROWS_TOP_DP;
 const ROW_DP: f32 = 72.0;
 /// What a second line of name adds to a row.
 const NAME_LINE_DP: f32 = 22.33;
@@ -208,10 +214,10 @@ fn middle(c: &Canvas, face: &Face, px: f32, text: &str, w: f32) -> String {
 /// The list's rows for `entries`, the first starting where an unscrolled
 /// page puts it, each touched for `action`; a row grows by a line for a
 /// name on two.
-pub fn rows(t: &Theme, f: &Fonts, entries: &[FileRow], action: fn(usize) -> Action) -> Rows {
+pub fn rows(t: &Theme, f: &Fonts, entries: &[FileRow], action: fn(usize) -> Action, top: f32) -> Rows {
     let m = &t.m;
     let w = name_width(t);
-    let mut y = m.dp(ROWS_TOP_DP).round();
+    let mut y = m.dp(top).round();
     let mut edges = Vec::with_capacity(entries.len() + 1);
     edges.push(y);
     for e in entries {
@@ -441,9 +447,17 @@ fn arrow(c: &mut Canvas, t: &Theme, x: f32, cy: f32, color: Rgba) {
 /// its folder. A path longer than the strip shows its end, as the stock
 /// strip does scrolled to it.
 pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str) -> Pinned {
+    strip_with(t, f, top, folder, None)
+}
+
+/// As `strip`, and a sort row under the path when `order` is given carrying
+/// that pill: the page's way into the sort panel, which pushes the list down
+/// by [`SORT_ROW_DP`].
+pub fn strip_with(t: &Theme, f: &Fonts, top: &str, folder: &str, order: Option<(&str, Action)>) -> Pinned {
     let m = &t.m;
     let p = palette(t);
-    let mut c = Canvas::new(m.w, m.dp(STRIP_DP).round() as u32);
+    let extra = if order.is_some() { SORT_ROW_DP } else { 0.0 };
+    let mut c = Canvas::new(m.w, m.dp(STRIP_DP + extra).round() as u32);
     c.clear(p.page);
     let below = Path::new(folder).components().filter_map(|part| match part {
         Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
@@ -467,6 +481,15 @@ pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str) -> Pinned {
             arrow(&mut c, t, x + w + m.dp(ARROW_GAP_DP), top + h / 2.0, p.arrow);
         }
         x += w + step;
+    }
+    if let Some((label, action)) = order {
+        let row_top = m.dp(PILL_TOP_DP + PILL_DP + 7.0);
+        let w = c.text_width(&f.value, label, px) + m.dp(PILL_PAD_DP) * 2.0;
+        let x = m.dp(SIDE_DP);
+        let (fill, ink) = (p.pill, p.pill_text);
+        c.fill_round_rect(x, row_top, w, h, h / 2.0, fill);
+        c.text_center(&f.value, label, x + w / 2.0, row_top + h / 2.0, px, ink);
+        hits.push(Hit { rect: Rect::new(x, row_top, w, h), action });
     }
     Pinned { canvas: c, top: m.dp(STRIP_TOP_DP), hits }
 }

@@ -4,7 +4,7 @@ use crate::app::{
     Fetch, Serving,
     KernelSuStage, KernelSuEnd, KernelSuJob, AutoRoot,
     is_newer,
-    Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, VbmetaCopy, Wipe,
+    Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, SortKey, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, VbmetaCopy, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
@@ -3352,6 +3352,10 @@ pub fn wlan_network(cx: &Ctx) -> Frame {
 /// The file manager, every entry of the folder shown, folders first.
 pub fn files(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    // The sort panel is the whole page while it is open, as s17 shows it.
+    if s.sort_panel {
+        return sort_page(cx);
+    }
     // An entry picked to copy or move goes to the folder shown, from the
     // bar held at the bottom.
     let picking = s.picking.then(|| {
@@ -3369,7 +3373,42 @@ pub fn files(cx: &Ctx) -> Frame {
     }));
     let button = Some((widgets::Glyph::Terminal, Action::TerminalHere));
     let root = l.pick(texts::files::ROOT);
-    Frame { dock, button, ..listing(cx, &s.files, root, None, l.pick(texts::files::NONE), Action::OpenEntry, l.pick(texts::page::FILES)) }
+    let order = Some((l.among("排序", "排序", "Sort"), Action::SortPanel(true)));
+    Frame { dock, button, ..listing(cx, &s.files, root, None, l.pick(texts::files::NONE), Action::OpenEntry, l.pick(texts::page::FILES), order) }
+}
+
+/// The file manager's sort panel, shown in place of the list: what the folder
+/// is ordered by, which side, and whether folders stay on top, then Done.
+pub fn sort_page(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let keys = [
+        (l.among("名称", "名稱", "Name"), SortKey::Name),
+        (l.among("大小", "大小", "Size"), SortKey::Size),
+        (l.among("修改时间", "修改時間", "Modified"), SortKey::Modified),
+        (l.among("类型", "類型", "Type"), SortKey::Type),
+    ];
+    let sides = [(l.among("升序 ↑", "升序 ↑", "Ascending ↑"), false), (l.among("降序 ↓", "降序 ↓", "Descending ↓"), true)];
+    let mut rows = Vec::new();
+    let mut actions = Vec::new();
+    for (label, key) in keys {
+        rows.push(Row::new(label).trail(Trail::Check(s.sort == key)));
+        actions.push(Action::SortTo(key));
+    }
+    for (label, desc) in sides {
+        rows.push(Row::new(label).trail(Trail::Check(s.sort_desc == desc)));
+        actions.push(Action::SortDesc(desc));
+    }
+    rows.push(Row::new(l.among("文件夹置顶", "資料夾置頂", "Folders first")).trail(Trail::Check(s.folders_first)));
+    actions.push(Action::ToggleFoldersFirst);
+    rows.push(Row::new(l.pick(texts::common::DONE)).trail(Trail::None));
+    actions.push(Action::SortPanel(false));
+    let title: &'static str = l.among("排序", "排序", "Sort");
+    let top = t.m.dp(56.0);
+    let bg = files::page(t);
+    let mut c = sheet(cx, t.m.h, bg);
+    let block = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&block.rows, &actions);
+    Frame { bg, ..Frame::new(t, fit(c, t, block.bottom), out, title, top) }
 }
 
 /// The folder the file manager shows, served to a browser on the same
@@ -3562,7 +3601,7 @@ pub fn choose(cx: &Ctx, place: Place) -> Frame {
         _ => None,
     };
     let empty = l.pick(texts::choose::NONE);
-    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE))
+    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE), None)
 }
 
 /// A folder laid out as the stock file manager lays one out: the path as
@@ -3578,10 +3617,13 @@ fn listing(
     empty: &str,
     action: fn(usize) -> Action,
     title: &'static str,
+    order: Option<(&str, Action)>,
 ) -> Frame {
     let (t, f) = (cx.t, cx.f);
     let bg = files::page(t);
     let mut c = sheet(cx, t.m.h, bg);
+    let extra = if order.is_some() { files::SORT_ROW_DP } else { 0.0 };
+    let rows_top = files::LIST_TOP_DP + extra;
     let rows = match (absent, &folder.entries) {
         (Some((note, why)), _) => {
             files::note(&mut c, t, f, note, Some(why));
@@ -3595,10 +3637,10 @@ fn listing(
             files::note(&mut c, t, f, empty, None);
             None
         }
-        (None, Ok(entries)) => Some(files::rows(t, f, entries, action)),
+        (None, Ok(entries)) => Some(files::rows(t, f, entries, action, rows_top)),
     };
-    let pinned = Some(files::strip(t, f, top, &folder.path));
-    Frame { bg, rows, pinned, ..Frame::new(t, c, Vec::new(), title, t.m.dp(files::STRIP_TOP_DP)) }
+    let pinned = Some(files::strip_with(t, f, top, &folder.path, order));
+    Frame { bg, rows, pinned, ..Frame::new(t, c, Vec::new(), title, t.m.dp(rows_top)) }
 }
 
 /// Row `i` of the page's long list over the whole of `c`, sized for it,

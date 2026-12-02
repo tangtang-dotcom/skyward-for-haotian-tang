@@ -31,6 +31,44 @@ impl App {
                 return self.arrive_at(s);
             }
             Action::OpenData => return self.open_data(),
+            // The order the file manager shows entries in: the key cycles, the
+            // side turns, and the folders stay on top or mix in.
+            Action::SortPanel(on) => {
+                self.state.sort_panel = on;
+                self.refresh();
+            }
+            Action::SortTo(key) => {
+                self.state.sort = key;
+                self.state.sort_panel = false;
+                self.resort_files();
+                return vec![Effect::KeepSort(self.state.sort, self.state.sort_desc, self.state.folders_first)];
+            }
+            Action::SortDesc(desc) => {
+                self.state.sort_desc = desc;
+                self.state.sort_panel = false;
+                self.resort_files();
+                return vec![Effect::KeepSort(self.state.sort, self.state.sort_desc, self.state.folders_first)];
+            }
+            Action::CycleSort => {
+                self.state.sort = match self.state.sort {
+                    SortKey::Name => SortKey::Size,
+                    SortKey::Size => SortKey::Modified,
+                    SortKey::Modified => SortKey::Type,
+                    SortKey::Type => SortKey::Name,
+                };
+                self.resort_files();
+                return vec![Effect::KeepSort(self.state.sort, self.state.sort_desc, self.state.folders_first)];
+            }
+            Action::ToggleSortOrder => {
+                self.state.sort_desc = !self.state.sort_desc;
+                self.resort_files();
+                return vec![Effect::KeepSort(self.state.sort, self.state.sort_desc, self.state.folders_first)];
+            }
+            Action::ToggleFoldersFirst => {
+                self.state.folders_first = !self.state.folders_first;
+                self.resort_files();
+                return vec![Effect::KeepSort(self.state.sort, self.state.sort_desc, self.state.folders_first)];
+            }
             Action::FetchStart => {
                 let url = self.state.fetch_url.trim().to_string();
                 if url.is_empty() {
