@@ -16,15 +16,15 @@ impl App {
                 self.adjusting.toggle();
                 if self.adjusting {
                     let said = match which {
-                        Slider::Brightness => texts::toast::BRIGHTNESS_KEYS,
-                        Slider::Vibration => texts::toast::VIBRATION_KEYS,
-                        Slider::ThermalLimit => [
+                        Slider::Brightness => l.pick(texts::toast::BRIGHTNESS_KEYS),
+                        Slider::Vibration => l.pick(texts::toast::VIBRATION_KEYS),
+                        Slider::ThermalLimit => l.among(
                             "按音量键调节电池温度上限，按电源键完成",
                             "按音量鍵調整電池溫度上限，按電源鍵完成",
                             "Set the battery temperature limit with the volume keys, then press the power key",
-                        ],
+                        ),
                     };
-                    self.say(l.pick(said), now);
+                    self.say(said, now);
                 }
                 Vec::new()
             }
