@@ -5,6 +5,7 @@ use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::fetch;
 use crate::haptics::Haptics;
+use crate::vibrator::Vibrator;
 use crate::relabel;
 use crate::root;
 use crate::input::{monotonic_ms, Event, Inputs};
@@ -1304,6 +1305,9 @@ struct Pages<'a> {
     /// adbd and fastbootd ask over it to go over to fastboot and back.
     control: Option<Control>,
     haptics: Option<Haptics>,
+    /// The phone's own vibrator service, which plays the tuned waveforms;
+    /// the motor's own click below is the fallback while it is not up.
+    vibrator: Option<Vibrator>,
     backlight: Backlight,
     keeper: Keeper,
     shown_clock: String,
@@ -1481,6 +1485,7 @@ impl<'a> Pages<'a> {
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
+        let vibrator = Vibrator::open().ok();
         let backlight = Backlight::open()?;
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
@@ -1630,6 +1635,7 @@ impl<'a> Pages<'a> {
             touch_known: false,
             control,
             haptics,
+            vibrator,
             backlight,
             keeper,
             shown_clock: String::new(),
@@ -1940,16 +1946,25 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
-    /// One click of the motor, as strong as the settings say.
+    /// One click of the motor: the phone's own vibrator service where it is
+    /// up (the system's tuned waveform), else the motor's own click at the
+    /// strength the settings say.
     fn click(&mut self) -> Result<()> {
+        if self.vibrator.as_ref().is_some_and(|v| v.click().is_ok()) {
+            return Ok(());
+        }
         if let Some(h) = &mut self.haptics {
             h.click(self.app.state.vibration)?;
         }
         Ok(())
     }
 
-    /// The motor's ticks of the screen going off.
+    /// The motor's ticks of the screen going off: the system's own where the
+    /// vibrator service is up, else the motor's force-feedback ticks.
     fn ticks(&mut self) -> Result<()> {
+        if self.vibrator.as_ref().is_some_and(|v| v.tick().is_ok()) {
+            return Ok(());
+        }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;
         }

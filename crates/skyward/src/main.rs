@@ -24,6 +24,8 @@ mod listing;
 #[cfg(target_os = "android")]
 mod haptics;
 #[cfg(target_os = "android")]
+mod vibrator;
+#[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
