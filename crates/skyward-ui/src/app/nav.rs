@@ -212,6 +212,12 @@ impl App {
                 self.state.image_pick = None;
                 self.state.image_action = ImageAction::Restore;
             }
+            // 离开 vbmeta 页：放下没确认的改动与选中的副本。
+            Screen::Avb => {
+                self.state.vbmeta_pick = None;
+                self.state.vbmeta_asking = false;
+                self.state.avb_pending = None;
+            }
             _ => {}
         }
         if self.screen() == Screen::Installing {
@@ -399,6 +405,18 @@ impl App {
                 self.state.confirm = 0.0;
                 let (storage, usb) = self.image_places();
                 vec![Effect::ReadPartitions, Effect::FindImages { storage, usb }]
+            }
+            // vbmeta 页读两个开关与两处备份。
+            Screen::Avb => {
+                self.state.vbmeta_copies = None;
+                self.state.vbmeta_pick = None;
+                self.state.vbmeta_asking = false;
+                self.state.avb = None;
+                self.state.avb_pending = None;
+                self.state.avb_notice = None;
+                self.state.confirm = 0.0;
+                let (storage, usb) = self.vbmeta_places();
+                vec![Effect::AvbRead, Effect::FindVbmeta { storage, usb }]
             }
             _ => Vec::new(),
         }

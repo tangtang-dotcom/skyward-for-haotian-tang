@@ -114,6 +114,23 @@ pub enum ImageAction {
     Delete,
 }
 
+/// 一份备份好的 vbmeta：它自己在哪儿、说的是哪一路、回滚索引是多少。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VbmetaCopy {
+    /// 这份副本是从哪个槽备份的，写回也写回这个槽。
+    pub place: Place,
+    /// 副本的文件名，写回时按它找。
+    pub name: String,
+    /// 名字里说的槽位后缀，`_a` 或 `_b`；说不出时为空。
+    pub suffix: String,
+    /// 副本的大小，字节。
+    pub size: u64,
+    /// 副本里读出的回滚索引，或读不出的原因。
+    pub rollback: Result<u64, String>,
+    /// 备份的时刻，按秒；读不到时为 0。
+    pub made: i64,
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +420,16 @@ pub struct State {
     pub magisk_job: Option<KernelSuJob>,
     /// 安装后自动修补选谁。
     pub auto_root: AutoRoot,
+    /// AVB 页上读到的、留着的 vbmeta 副本；还没读是 None。
+    pub vbmeta_copies: Option<Result<Vec<VbmetaCopy>, String>>,
+    /// AVB 页上选中的那份副本。
+    pub vbmeta_pick: Option<usize>,
+    /// AVB 页上正在问「要不要把选中的那份写回」：这时页底那一滑动是写回。
+    pub vbmeta_asking: bool,
+    /// 校验启动的两项开关：读到的、页面在滑动前改成的、上次写回说的。
+    pub avb: Option<Result<(bool, bool), String>>,
+    pub avb_pending: Option<(bool, bool)>,
+    pub avb_notice: Option<String>,
 }
 
 /// 提供给同网设备的文件夹：没开 / 开了在哪 / 为什么开不了。
@@ -561,6 +588,12 @@ impl Default for State {
             magisk: None,
             magisk_job: None,
             auto_root: AutoRoot::None,
+            vbmeta_copies: None,
+            vbmeta_pick: None,
+            vbmeta_asking: false,
+            avb: None,
+            avb_pending: None,
+            avb_notice: None,
         }
     }
 }

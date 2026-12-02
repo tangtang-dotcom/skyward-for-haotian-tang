@@ -70,6 +70,7 @@ mod record_tests;
 #[cfg(test)]
 mod testing;
 mod update;
+mod vbmeta;
 mod wipe;
 mod wlan;
 
@@ -94,6 +95,7 @@ pub use systems::*;
 pub use terminal::*;
 pub use tiles::*;
 pub use update::*;
+pub use vbmeta::*;
 pub use wipe::*;
 pub use wlan::*;
 
@@ -241,6 +243,8 @@ pub enum Screen {
     KernelSuKmi,
     /// Magisk：装/恢复、在线版本。
     Magisk,
+    /// vbmeta：查看、备份并写回槽位的 vbmeta。
+    Avb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +294,10 @@ pub enum Confirm {
     KernelSu,
     /// 把 Magisk 写进当前槽。
     Magisk,
+    /// 把备份的 vbmeta 写回它来的槽。
+    VbmetaRestore,
+    /// 改 AVB 校验，滑滑条确认。
+    Avb,
 }
 
 /// What a control does when touched.
@@ -518,6 +526,14 @@ pub enum Action {
     RestoreMagisk,
     /// 轮换「安装后自动修补」：关 → KernelSU → Magisk → 关。
     SetAutoRoot(AutoRoot),
+    /// 开关某一项 AVB 校验。
+    Avb(bool),
+    /// 留一份当前槽的 vbmeta 备份。
+    VbmetaKeep,
+    /// 把第 i 份备份的 vbmeta 写回它来的槽。
+    VbmetaPick(usize),
+    /// 改 AVB 校验的开关：要先把滑块滑到底。
+    VbmetaAsk(bool),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -805,6 +821,16 @@ pub enum Effect {
     CancelRoot { magisk: bool },
     /// 读线上最新 KernelSU / Magisk 版本号。
     ReadRootLatest,
+    /// 读两份 vbmeta：(storage, usb)。
+    AvbRead,
+    /// 改 AVB 的两个开关 (verity, verification)。
+    AvbSet(bool, bool),
+    /// 留一份 place 槽当前的 vbmeta。
+    KeepVbmeta(Place),
+    /// 把备份 name 的 vbmeta 写回 place 槽。
+    RestoreVbmeta { place: Place, name: String },
+    /// 找两处的 vbmeta：(storage, usb)。
+    FindVbmeta { storage: bool, usb: bool },
 }
 
 /// Where a finger came down on the glass, in screen pixels: kept to compare

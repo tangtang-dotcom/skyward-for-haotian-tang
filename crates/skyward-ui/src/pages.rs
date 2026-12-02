@@ -4,7 +4,7 @@ use crate::app::{
     Fetch, Serving,
     KernelSuStage, KernelSuEnd, KernelSuJob, AutoRoot,
     is_newer,
-    Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+    Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, VbmetaCopy, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
@@ -130,6 +130,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::KernelSu => kernel_su(cx),
         Screen::KernelSuKmi => kernel_su_kmi(cx),
         Screen::Magisk => magisk(cx),
+        Screen::Avb => avb(cx),
     }
 }
 
@@ -159,6 +160,13 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
     if which == Confirm::Magisk {
         return (s.lang.among("滑动以写入 Magisk", "滑動以寫入 Magisk", "Slide to write Magisk"), false);
     }
+    // The vbmeta page writes its two labels inline as well.
+    if which == Confirm::VbmetaRestore {
+        return (s.lang.among("滑动以写回 vbmeta", "滑動以寫回 vbmeta", "Slide to write back the vbmeta"), true);
+    }
+    if which == Confirm::Avb {
+        return (s.lang.among("滑动以改 AVB 校验", "滑動以改 AVB 驗證", "Slide to change AVB"), true);
+    }
     let (label, danger) = match which {
         Confirm::Filesystem => match s.fs_action {
             FsAction::Repair => (confirm::REPAIR, true),
@@ -184,6 +192,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::DeleteModule => unreachable!("the modules page's label is returned above"),
         Confirm::DeleteApp => unreachable!("the app's label is returned above"),
         Confirm::KernelSu | Confirm::Magisk => unreachable!("the root pages' labels are returned above"),
+        Confirm::VbmetaRestore | Confirm::Avb => unreachable!("the vbmeta page's labels are returned above"),
     };
     (s.lang.pick(label), danger)
 }
@@ -1532,6 +1541,16 @@ fn mb(bytes: u64) -> String {
         b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / (1u64 << 10) as f64),
         b => format!("{b} B"),
     }
+}
+
+/// 一份 vbmeta 备份下面那行：槽位、大小、回滚索引。
+fn vbmeta_copy_note(l: Lang, copy: &VbmetaCopy) -> String {
+    let slot = if copy.suffix.is_empty() { l.among("槽位不明", "槽位不明", "slot unknown") } else { copy.suffix.as_str() };
+    let index = match &copy.rollback {
+        Ok(index) => tr!(l, "回滚索引 {index}", "回滾索引 {index}", "rollback index {index}"),
+        Err(_) => l.among("回滚索引读不出", "回滾索引讀不出", "rollback index unreadable").to_string(),
+    };
+    format!("{slot} · {} · {index}", mb(copy.size))
 }
 
 /// Where an update stands, and the share of its step done when known.
@@ -4796,6 +4815,118 @@ pub fn magisk(cx: &Ctx) -> Frame {
         ))
     };
     Frame { back: false, ..Frame::new(t, c.crop_height(fitted(t, bottom)), out, l.pick(texts::magisk::TITLE), t.m.content_top) }
+}
+
+/// Verified boot's two checks in the slot the phone runs from, each turned by
+/// its own row, and written once the swipe below is dragged to its end.
+pub fn avb(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let (now_verity, now_verification) = match &s.avb {
+        Some(Ok(now)) => *now,
+        _ => (false, false),
+    };
+    // Before the swipe, the rows show what is about to be written.
+    let (verity, verification) = s.avb_pending.unwrap_or((now_verity, now_verification));
+    let rows = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.among("逐块校验（dm-verity）", "逐塊校驗（dm-verity）", "Block checks (dm-verity)"))
+            .icon(RED, Icon::Shield)
+            .trail(Trail::Switch(verity)),
+        Row::new(l.among("启动校验（verification）", "啟動驗證（verification）", "Boot checks (verification)"))
+            .icon(RED, Icon::Shield)
+            .trail(Trail::Switch(verification)),
+    ]);
+    out.extend(hits(&rows.rows, &[Action::Avb(false), Action::Avb(true)]));
+    let note = l.among(
+        "关闭后，改过的系统才能启动：启动校验关掉，bootloader 不再检查分区；逐块校验关掉，读到的块不再与签名比对。两者都要解锁 bootloader。",
+        "關閉後，改過的系統才能啟動：關閉啟動驗證後 bootloader 不再檢查分割區；關閉逐塊校驗後讀到的區塊不再與簽章比對。兩者都需要解鎖 bootloader。",
+        "Off, a changed system can start: with boot checks off the bootloader no longer checks the partitions, and with block checks off a block read is no longer compared with its signature. Both need an unlocked bootloader.",
+    );
+    let y = widgets::footnote(&mut c, t, f, rows.bottom, note);
+    let y = match &s.avb_notice {
+        Some(text) => widgets::footnote(&mut c, t, f, y, text),
+        None => y,
+    };
+    let y = match &s.avb {
+        Some(Err(why)) => widgets::footnote(&mut c, t, f, y, why),
+        _ => y,
+    };
+    // 留着的那几份 vbmeta：留一份、选一份、问要不要写回。写回用的是页底那
+    // 一条滑道——问的时候它换成写回，不问的时候它还是写上面那两个开关。
+    let y = widgets::section(&mut c, t, f, y, l.among("vbmeta 备份", "vbmeta 備份", "vbmeta kept"));
+    let y = match &s.vbmeta_copies {
+        None => widgets::footnote(&mut c, t, f, y, l.among("正在读取", "正在讀取", "Reading")),
+        Some(Err(why)) => widgets::footnote(&mut c, t, f, y, why),
+        Some(Ok(list)) if list.is_empty() => {
+            widgets::footnote(&mut c, t, f, y, l.among("还没有留过副本", "還沒有留過備份", "No copy kept yet"))
+        }
+        Some(Ok(list)) => {
+            let details: Vec<String> = list.iter().map(|copy| vbmeta_copy_note(l, copy)).collect();
+            let rows: Vec<Row> = list
+                .iter()
+                .zip(&details)
+                .enumerate()
+                .map(|(k, (copy, detail))| Row::new(&copy.name).subtitle(detail).trail(Trail::Check(s.vbmeta_pick == Some(k))))
+                .collect();
+            let kept = widgets::list(&mut c, t, f, y, &rows);
+            out.extend(hits(&kept.rows, &(0..list.len()).map(Action::VbmetaPick).collect::<Vec<_>>()));
+            kept.bottom
+        }
+    };
+    let keep = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.among("留一份当前的 vbmeta", "留一份目前的 vbmeta", "Keep this slot's vbmeta"))
+            .icon(RED, Icon::Shield)
+            .subtitle(place_name(l, s.backup_to))],
+    );
+    out.extend(hits(&keep.rows, &[Action::VbmetaKeep]));
+    let mut y = keep.bottom;
+    let picked = s.vbmeta_pick.and_then(|k| match &s.vbmeta_copies {
+        Some(Ok(list)) => list.get(k),
+        _ => None,
+    });
+    if let Some(copy) = picked {
+        let name = copy.name.clone();
+        let label = tr!(l, "写回「{name}」", "寫回「{name}」", "Write \u{201c}{name}\u{201d} back");
+        let ask = widgets::list(&mut c, t, f, y, &[Row::new(&label).icon(RED, Icon::Restore)]);
+        out.extend(hits(&ask.rows, &[Action::VbmetaAsk(true)]));
+        y = ask.bottom;
+        if s.vbmeta_asking {
+            let cancel = widgets::list(
+                &mut c,
+                t,
+                f,
+                y,
+                &[Row::new(l.among("先不写回", "先不寫回", "Leave it as it is")).trail(Trail::None)],
+            );
+            out.extend(hits(&cancel.rows, &[Action::VbmetaAsk(false)]));
+            y = cancel.bottom;
+        }
+    }
+    y = widgets::footnote(
+        &mut c,
+        t,
+        f,
+        y + t.m.card_gap,
+        l.among(
+            "写回一份比手机旧的回滚索引，bootloader 就不再让手机开机：这种写回会被拒绝，页上会说清楚两个索引各是多少。",
+            "寫回一份比手機舊的回滾索引，bootloader 就不再讓手機開機：這種寫回會被拒絕，頁上會說清楚兩個索引各是多少。",
+            "A copy whose rollback index is below the phone's makes the bootloader refuse to start it, so such a write is refused and both indexes are said.",
+        ),
+    );
+    let which = match s.vbmeta_asking {
+        true => Confirm::VbmetaRestore,
+        false => Confirm::Avb,
+    };
+    let (label, danger) = confirm_label(which, s);
+    let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
+    out.push(Hit { rect: track, action: Action::Confirm(which) });
+    Frame::new(t, fit(c, t, track.y + track.h), out, l.among("AVB 校验", "AVB 驗證", "AVB verification"), top)
 }
 
 /// What the KernelSU row of the root page says beside its name.

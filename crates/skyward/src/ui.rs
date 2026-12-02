@@ -3470,6 +3470,35 @@ impl Pages<'_> {
                 let (storage, usb) = self.app.image_places();
                 find_images(&mut self.app, storage, usb);
             }
+            // TODO(接入): 读当前槽 AVB 的两项校验（avbctl）。
+            Effect::AvbRead => {
+                self.app.state.avb = Some(Ok((false, false)));
+            }
+            // TODO(接入): 把 AVB 的两项校验写进分区。
+            Effect::AvbSet(verity, verification) => {
+                self.app.state.avb = Some(Ok((verity, verification)));
+                self.app.state.avb_pending = None;
+            }
+            // TODO(接入): 找两处留着的 vbmeta。
+            Effect::FindVbmeta { storage, usb } => {
+                let _ = (storage, usb);
+                self.app.set_vbmeta_copies(Ok(Vec::new()));
+            }
+            // TODO(接入): 留一份当前槽的 vbmeta。
+            Effect::KeepVbmeta(place) => {
+                let _ = place;
+                let said = self.app.state.lang.among(
+                    "（待接入）已备份当前 vbmeta",
+                    "（待接入）已備份目前 vbmeta",
+                    "(pending) this slot's vbmeta is kept",
+                );
+                self.app.vbmeta_kept(Ok(said.to_string()), now);
+            }
+            // TODO(接入): 把备份的 vbmeta 写回它来的槽。
+            Effect::RestoreVbmeta { place, name } => {
+                let _ = (place, name);
+                self.app.vbmeta_restored(Ok(0), now);
+            }
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify } => self.back_up(parts, place, compress, verify, now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,

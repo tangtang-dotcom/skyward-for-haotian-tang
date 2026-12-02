@@ -361,6 +361,47 @@ impl App {
                 self.state.backup_to = place;
                 self.refresh();
             }
+            // 一圈开关把页面上的校验翻过来，页底那一滑动把两个一起写回。
+            Action::Avb(which) => {
+                let (mut verity, mut verification) = match (self.state.avb_pending, &self.state.avb) {
+                    (Some(pending), _) => pending,
+                    (None, Some(Ok(now))) => *now,
+                    _ => (true, true),
+                };
+                if which {
+                    verification = !verification;
+                } else {
+                    verity = !verity;
+                }
+                self.state.avb_pending = Some((verity, verification));
+                self.refresh();
+            }
+            // TODO(接入): 留一份当前槽的 vbmeta。
+            Action::VbmetaKeep => {
+                let place = self.state.backup_to;
+                if !self.state.place_open(place) {
+                    self.say(l.among("这个位置现在读不到", "這個位置現在讀不到", "That place cannot be read just now"), now);
+                    return Vec::new();
+                }
+                return vec![Effect::KeepVbmeta(place)];
+            }
+            // 选一份副本：页面底下的滑动从写开关换成写回这份。
+            Action::VbmetaPick(k) => {
+                self.state.vbmeta_pick = Some(k);
+                self.state.vbmeta_asking = false;
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            // 问要不要把选中的那份写回。
+            Action::VbmetaAsk(ask) => {
+                if self.state.vbmeta_pick.is_none() && ask {
+                    self.say(l.among("先选一份副本", "先選一份備份", "Choose a copy first"), now);
+                } else if self.state.vbmeta_asking != ask {
+                    self.state.vbmeta_asking = ask;
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
             // All a backup holds is ticked to restore at first.
             Action::OpenBackup(i) => {
                 let entry = self.state.backups[i].clone();
@@ -1177,6 +1218,18 @@ impl App {
                             self.refresh();
                         }
                     }
+                }
+            }
+            // 页底那一滑动，问的时候写回选中的那份 vbmeta。
+            Confirm::VbmetaRestore => match (self.vbmeta_picked().map(|c| (c.place, c.name.clone())), true) {
+                (Some((place, name)), _) if self.state.place_open(place) => fx.push(Effect::RestoreVbmeta { place, name }),
+                (Some(_), _) => self.say(l.among("这个位置现在读不到", "這個位置現在讀不到", "That place cannot be read just now"), now),
+                (None, _) => self.say(l.among("先选一份副本", "先選一份備份", "Choose a copy first"), now),
+            },
+            // 不问的时候，页底那一滑动把两个开关一起写回。
+            Confirm::Avb => {
+                if let Some((verity, verification)) = self.state.avb_pending.take() {
+                    fx.push(Effect::AvbSet(verity, verification));
                 }
             }
             Confirm::ImageRestore => {
