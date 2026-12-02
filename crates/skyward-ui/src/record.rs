@@ -21,6 +21,7 @@
 //! 文件是标准的 AVI：`RIFF` / `LIST hdrl`（`avih`、`strh`、`strf`）/ `LIST movi`
 //! （一串 `00dc`）/ `idx1`。相机、相册、VLC、ffmpeg 都放得开。
 
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::useless_vec, clippy::manual_div_ceil, dead_code)]
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};

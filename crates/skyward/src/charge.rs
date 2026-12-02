@@ -10,6 +10,7 @@
 //! The charge page's steps start and end Xiaomi's own programs instead, which
 //! is what tells the kernel the battery passed its check.
 
+#![allow(dead_code)]
 use std::fs;
 use std::path::Path;
 

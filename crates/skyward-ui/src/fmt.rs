@@ -1,3 +1,4 @@
+#![allow(clippy::manual_is_multiple_of)]
 use crate::app::{
     BackupRefusal, Data, EraseStop, FileKind, FileRow, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
     TIME_ZONES,

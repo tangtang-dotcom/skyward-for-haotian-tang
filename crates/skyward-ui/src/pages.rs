@@ -488,7 +488,7 @@ pub fn charge(cx: &Ctx) -> Frame {
         y = widgets::section(&mut c, t, f, y, l.among("充电档位", "充電檔位", "Charge step"));
         let rows: Vec<Row> = steps
             .iter()
-            .map(|(mode, name, detail)| Row::new(*name).subtitle(*detail).trail(Trail::Check(s.charge_mode == *mode)))
+            .map(|(mode, name, detail)| Row::new(name).subtitle(detail).trail(Trail::Check(s.charge_mode == *mode)))
             .collect();
         let list = widgets::list(&mut c, t, f, y, &rows);
         y = list.bottom;

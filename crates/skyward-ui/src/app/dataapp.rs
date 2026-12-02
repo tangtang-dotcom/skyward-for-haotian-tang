@@ -1,6 +1,7 @@
 //! 用户装在 data 分区里的应用：`/data/app/<包名>-<散列>/` 一套 apk，安装时间记在
 //! `/data/system/packages.xml` 的 `first-install-time`。
 
+#![allow(clippy::collapsible_if, clippy::let_and_return)]
 use std::path::Path;
 
 /// 一台手机上装着的应用，按安装时间从新到旧。
