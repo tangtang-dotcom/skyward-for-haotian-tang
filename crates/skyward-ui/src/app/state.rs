@@ -597,6 +597,19 @@ pub struct State {
     /// Whether the screen lock that opened the user's files is kept for the
     /// starts that follow, so the decrypt page needs nothing typed.
     pub remember: bool,
+    // —— haotian 设备端 UI 状态（s17 骨架无这些，补字段承载 haotian 控制器）——
+    /// The credential kept for the screen lock, where one is.
+    pub remembered: Option<String>,
+    /// Whether the credential is kept for the starts that follow.
+    pub remember_password: bool,
+    /// Whether a two-tap wake is wanted on this phone.
+    pub double_tap: bool,
+    /// Whether the always-on display is wanted.
+    pub always_on: bool,
+    /// Whether the panel keeps scanning for taps in its doze.
+    pub panel_taps: bool,
+    /// Whether the panel can doze at all on this phone.
+    pub panel_dozes: bool,
     /// The folder served to the network, where it is served and how many
     /// requests it has answered; and whether it is being chosen, the file
     /// manager shown for it.
@@ -866,6 +879,12 @@ impl Default for State {
             update: Standing::None,
             wlan: None,
             remember: false,
+            remembered: None,
+            remember_password: false,
+            double_tap: false,
+            always_on: false,
+            panel_taps: false,
+            panel_dozes: false,
             serving: Serving::Off,
             picking: false,
             avb: None,

@@ -1,0 +1,7 @@
+CI run 46879421047 (sha ae7579b) — Build the recovery 失败，全部在 crates/skyward/src/ui.rs（34 处）：
+- E0432 skyward_ui::aod::AodStyle 未解析 (ui.rs:49)
+- E0609 State 缺字段: panel_dozes(1515,1516), panel_taps(1516,2009), remembered(1524,1525,1705,3105,3107,3724,3730), remember_password(1524,1525,3104), double_tap(2009), always_on(2034,2045,2093), aod_style(2048)
+- E0061 参数数不符: 2056(5vs6), 2852(2vs1), 2856(2vs1), 2860(3vs2), 3601(2vs1)
+- E0599 无方法: App::auto_attempt(3076), App::forget_password(3121)
+- E0599 无 Effect::RememberPassword(3722)（并连带 3723/3724 str 尺寸错）
+- E0308 类型不符: 3335, 3824, 3830

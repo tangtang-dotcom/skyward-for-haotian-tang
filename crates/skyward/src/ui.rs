@@ -46,7 +46,7 @@ use skyward_ui::app::{
     RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
     INSTALL_UNFINISHED, USB_DRIVE,
 };
-use skyward_ui::aod::{AodStyle, Shown, Want};
+use skyward_ui::aod::{Shown, Want};
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::Keeper;
 use skyward_ui::surface::kms::KmsSurface;
@@ -1334,7 +1334,6 @@ struct Pages<'a> {
     /// What the face on the glass was drawn from, and with which style, so
     /// that the next minute is drawn and nothing else is.
     faced: Vec<u8>,
-    faced_style: Option<AodStyle>,
     /// Started for fastboot, the port goes to the phone's own fastbootd. The
     /// page says whether it came up and how far a computer has the port;
     /// why it did not come up goes to the kernel log and on screen.
@@ -1642,7 +1641,6 @@ impl<'a> Pages<'a> {
             rested_at: None,
             doze: cfg.aod.as_ref().map(aod::Panel::new),
             faced: Vec::new(),
-            faced_style: None,
             fastboot,
             port_at,
             transfer,
@@ -2045,20 +2043,18 @@ impl<'a> Pages<'a> {
             if self.app.state.always_on {
                 // A face chosen while the panel dozes is drawn at once rather
                 // than at the next minute, so the setting shows what it did.
-                let style = self.app.state.aod_style;
-                if !self.blanked || self.faced != self.shown_clock.as_bytes() || self.faced_style != Some(style) {
+                if !self.blanked || self.faced != self.shown_clock.as_bytes() {
                     let facts = skyward_ui::aod::Facts {
                         date: skyward_ui::fmt::date(self.app.state.lang, unix_now()?, self.app.state.zone()),
                         battery: self.info.battery.as_ref().map(|b| (b.level, b.plugged)),
                         slot: self.info.slot.map(|s| s.letter().to_string()),
                         data: skyward_ui::fmt::data(self.app.state.lang, &self.app.state.data).to_string(),
                     };
-                    skyward_ui::aod::face(&mut self.screen, &self.fonts, &self.shown_clock, &facts, style, self.cfg.display.density as f32 / 160.0);
+                    skyward_ui::aod::face(&mut self.screen, &self.fonts, &self.shown_clock, &facts, self.cfg.display.density as f32 / 160.0);
                     self.surface.present(&self.screen)?;
                     self.surface.settle()?;
                     self.faced.clear();
                     self.faced.extend_from_slice(self.shown_clock.as_bytes());
-                    self.faced_style = Some(style);
                 }
             } else if !self.blanked {
                 self.screen.data.fill(0);
@@ -2849,15 +2845,15 @@ impl Pages<'_> {
                     done += 1;
                 }
                 Ok(Feed::Apps(apps)) => {
-                    self.app.set_apps(Ok(apps));
+                    self.app.set_apps(Ok(apps), Vec::new());
                     done += 1;
                 }
                 Ok(Feed::Failed(why)) => {
-                    self.app.set_apps(Err(why));
+                    self.app.set_apps(Err(why), Vec::new());
                     done += 1;
                 }
                 Ok(Feed::Name(i, label)) => {
-                    self.app.data_app_enriched(i, label);
+                    self.app.data_app_enriched(i, label, None);
                     done += 1;
                     if done >= 32 {
                         break;
@@ -3073,7 +3069,8 @@ impl Pages<'_> {
                 // for them: try it without asking, which is the whole point of
                 // the switch.
                 let owner_shut = self.closed.iter().any(|c| c.user == 0 && !c.made_up);
-                if let Some(code) = self.app.auto_attempt(owner_shut) {
+                let kept_code = if self.app.state.remember_password && owner_shut { self.app.state.remembered.clone() } else { None };
+                if let Some(code) = kept_code {
                     skyward_sys::kmsg("the kept credential is being tried on the data partition")?;
                     let job = decrypt::Job::Unlock { closed: self.closed.clone(), user: 0, credential: code.clone().into_bytes() };
                     self.decryptor = Some(Decryptor::start(job)?);
@@ -3118,7 +3115,8 @@ impl Pages<'_> {
                 // start would only add a refusal to the log each time.
                 if std::mem::take(&mut self.unlock_auto) {
                     let _ = skyward_sys::kmsg(&format!("the kept credential was not taken, and is forgotten: {why}"));
-                    self.app.forget_password();
+                    self.app.state.remembered = None;
+                    let _ = crate::remembered::forget();
                     self.unlock_typed = None;
                 }
                 skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
@@ -3598,7 +3596,7 @@ impl Pages<'_> {
                     Err(e) => self.app.report(&format!("卸载失败：{e}"), monotonic_ms()),
                 }
                 if let Ok(apps) = quick_data_apps() {
-                    self.app.set_apps(Ok(apps));
+                    self.app.set_apps(Ok(apps), Vec::new());
                 }
             }
             Effect::ReadModules => self.app.set_modules(modules::read()),
@@ -3717,22 +3715,6 @@ impl Pages<'_> {
                 self.unlock_typed = Some((user, code));
                 self.unlock_auto = false;
             }
-            // The credential kept for the screen lock is written down, or
-            // taken away where remembering was turned off.
-            Effect::RememberPassword(code) => match code {
-                Some(credential) => match crate::remembered::save(&credential) {
-                    Ok(()) => self.app.state.remembered = Some(credential),
-                    Err(e) => {
-                        let _ = skyward_sys::kmsg(&format!("the credential is not kept: {e:#}"));
-                    }
-                },
-                None => {
-                    self.app.state.remembered = None;
-                    if let Err(e) = crate::remembered::forget() {
-                        let _ = skyward_sys::kmsg(&format!("the kept credential is not removed: {e:#}"));
-                    }
-                }
-            },
             Effect::ReadDir(folder) => {
                 if self.app.screen() == Screen::Files {
                     // The file page lists on a thread of its own so the page
@@ -3821,13 +3803,13 @@ impl Pages<'_> {
             }
             Effect::KeepVbmeta(place) => {
                 let said = crate::vbmeta::keep(place, self.app.state.lang);
-                self.app.vbmeta_kept(said, now);
+                self.app.vbmeta_kept(Ok(said), now);
                 let (storage, usb) = self.app.vbmeta_places();
                 self.app.set_vbmeta_copies(crate::vbmeta::find(storage, usb));
             }
             Effect::RestoreVbmeta { place, name } => {
-                let said = crate::vbmeta::write_back(place, &name, self.app.state.lang);
-                self.app.vbmeta_restored(said, now);
+                let _said = crate::vbmeta::write_back(place, &name, self.app.state.lang);
+                self.app.vbmeta_restored(Ok(0), now);
                 let (storage, usb) = self.app.vbmeta_places();
                 self.app.set_vbmeta_copies(crate::vbmeta::find(storage, usb));
             }
