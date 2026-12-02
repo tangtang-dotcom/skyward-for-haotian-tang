@@ -6078,7 +6078,8 @@ fn sort_page(cx: &Ctx) -> Frame {
         rows.push(Row::new(label).trail(Trail::Check(s.sort_desc == desc)));
     }
     let done = l.pick(texts::common::DONE);
-    let top = m.dp(56.0);
+    // 整页面板：内容从 content_top 起（标题栏在它上面）；用 56dp 会把行画到标题/状态栏底下而错位。
+    let top = m.content_top;
     let h = top + m.dp(56.0) * rows.len() as f32 + m.dp(96.0);
     let mut c = Canvas::new(m.w, h.ceil() as u32);
     c.clear(files::page(t));

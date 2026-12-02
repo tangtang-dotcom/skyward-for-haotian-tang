@@ -83,6 +83,9 @@ pub struct Settings {
     /// opens.
     pub system_time_zone: Option<String>,
     pub vibrate: bool,
+    /// 记住 data 解密口令，跨重启（2026-12-02）。
+    #[serde(default)]
+    pub remember_password: bool,
     /// The vibration slider's place, from 0 at its left end to 1.
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
@@ -259,6 +262,7 @@ impl Settings {
             time_zone: TIME_ZONES[state.time_zone].tz.to_string(),
             system_time_zone: state.system_zone.as_ref().map(|zone| zone.name.clone()),
             vibrate: state.vibrate,
+            remember_password: state.remember_password,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             charge_mode: state.charge_mode.name().to_string(),
@@ -386,6 +390,7 @@ icon_color: section.icon_color.map(|(r, g, b)| [r, g, b]),
             state.system_zone = Some(zone);
         }
         state.vibrate = self.vibrate;
+        state.remember_password = self.remember_password;
         if (0.0..=1.0).contains(&self.vibration) {
             state.vibration = self.vibration;
         }

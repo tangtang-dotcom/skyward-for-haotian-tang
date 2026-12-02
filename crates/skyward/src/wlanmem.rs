@@ -18,7 +18,7 @@ use std::path::Path;
 const METADATA: &str = "/metadata";
 
 /// Where it is kept: beside the recovery's own settings.
-pub const FILE: &str = "/metadata/skyward/wlan";
+pub const FILE: &str = "/metadata/skyward/wlanmem";
 
 /// A network kept, with the password it was joined with and the kind of
 /// protection it has: joining it again as soon as the radio is up needs

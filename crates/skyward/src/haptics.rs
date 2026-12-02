@@ -35,8 +35,8 @@ const NOMINAL_HZ: f32 = 172.4;
 /// an effect is given: what a finger reads as how strong a click is, is how
 /// much of a swing it got, and half the swings at the same amplitude is half
 /// of that.
-const LIGHT_CLICK_MS: u16 = 12;
-const HEAVY_CLICK_MS: u16 = 26;
+const LIGHT_CLICK_MS: u16 = 20;
+const HEAVY_CLICK_MS: u16 = 42;
 
 /// How long the click takes to come up, in whole milliseconds. A swing that
 /// starts at its full strength cracks; one that starts over a millisecond is
@@ -60,7 +60,7 @@ fn length_of(share: f32) -> Duration {
 
 /// How strongly the phone's own system plays the two ticks of the screen
 /// going off, whatever the slider says.
-const TICKS_STRENGTH: f32 = 0.415;
+const TICKS_STRENGTH: f32 = 0.6;
 
 /// How long between the two ticks.
 const TICK_GAP: Duration = Duration::from_millis(55);
