@@ -381,6 +381,28 @@ pub struct State {
     pub fetch: Fetch,
     /// 二维码门户地址（另一台设备打开它提交链接），没有则不显示二维码。
     pub fetch_portal: Option<String>,
+    /// KernelSU 现状；页面每次打开重读。
+    pub kernel_su: Option<Result<KernelSuStatus, String>>,
+    /// KMI 列表里选中的位置。
+    pub kernel_su_kmi: Option<usize>,
+    /// 本地选的模块路径；`None` 表示用内置模块。
+    pub kernel_su_ko: Option<String>,
+    /// KernelSU 写入作业；跑着为 `Some`。
+    pub kernel_su_job: Option<KernelSuJob>,
+    /// 正在下载写入的字节：已下、总（未知为 None）、每秒。
+    pub root_bytes: Option<(u64, Option<u64>, u64)>,
+    /// 线上最新 KernelSU 版本号。
+    pub latest_kernelsu: Option<String>,
+    /// 线上最新 Magisk 版本号。
+    pub latest_magisk: Option<String>,
+    /// 线上版本读取失败。
+    pub latest_root_failed: bool,
+    /// Magisk 现状。
+    pub magisk: Option<Result<MagiskStatus, String>>,
+    /// Magisk 写入作业（复用 KernelSuJob）。
+    pub magisk_job: Option<KernelSuJob>,
+    /// 安装后自动修补选谁。
+    pub auto_root: AutoRoot,
 }
 
 /// 提供给同网设备的文件夹：没开 / 开了在哪 / 为什么开不了。
@@ -528,6 +550,17 @@ impl Default for State {
             fetch_url: String::new(),
             fetch: Fetch::Idle,
             fetch_portal: None,
+            kernel_su: None,
+            kernel_su_kmi: None,
+            kernel_su_ko: None,
+            kernel_su_job: None,
+            root_bytes: None,
+            latest_kernelsu: None,
+            latest_magisk: None,
+            latest_root_failed: false,
+            magisk: None,
+            magisk_job: None,
+            auto_root: AutoRoot::None,
         }
     }
 }

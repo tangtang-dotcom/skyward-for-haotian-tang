@@ -50,6 +50,43 @@ pub enum Switch {
     ThermalGuard,
 }
 
+/// 安装后修补新槽的 Root 管理器：只能装一个，所以只能选一个。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoRoot {
+    #[default]
+    None,
+    KernelSu,
+    Magisk,
+}
+
+impl AutoRoot {
+    pub fn name(self) -> &'static str {
+        match self {
+            AutoRoot::None => "none",
+            AutoRoot::KernelSu => "kernelsu",
+            AutoRoot::Magisk => "magisk",
+        }
+    }
+
+    /// 点一下换下一个：关 → KernelSU → Magisk → 关。
+    pub fn next(self) -> AutoRoot {
+        match self {
+            AutoRoot::None => AutoRoot::KernelSu,
+            AutoRoot::KernelSu => AutoRoot::Magisk,
+            AutoRoot::Magisk => AutoRoot::None,
+        }
+    }
+
+    pub fn named(name: &str) -> Option<AutoRoot> {
+        match name {
+            "none" => Some(AutoRoot::None),
+            "kernelsu" => Some(AutoRoot::KernelSu),
+            "magisk" => Some(AutoRoot::Magisk),
+            _ => None,
+        }
+    }
+}
+
 /// How long the screen stays on with nothing touched, in milliseconds, in
 /// the order the page lists them; `None` keeps it on.
 pub const SCREEN_OFF: [Option<u64>; 7] = [Some(15_000), Some(30_000), Some(60_000), Some(120_000), Some(300_000), Some(600_000), None];

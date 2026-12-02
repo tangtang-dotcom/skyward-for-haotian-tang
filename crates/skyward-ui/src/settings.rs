@@ -6,7 +6,7 @@
 //! name, so a later version that lists them otherwise reads them the same.
 
 use crate::aod::{AodStyle, STYLES};
-use crate::app::{ChargeMode, Place, State, SystemZone, SCREEN_OFF, THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST, TIME_ZONES};
+use crate::app::{AutoRoot, ChargeMode, Place, State, SystemZone, SCREEN_OFF, THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,8 @@ pub struct Settings {
     /// The battery temperature, in whole degrees Celsius, past which the
     /// charge is stepped down.
     pub thermal_limit: u8,
+    /// 安装后自动修补新槽选哪个 Root，按名字：none / kernelsu / magisk。
+    pub auto_root: String,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
@@ -169,6 +171,7 @@ impl Settings {
             charge_mode: state.charge_mode.name().to_string(),
             thermal_guard: state.thermal_guard,
             thermal_limit: state.thermal_limit,
+            auto_root: state.auto_root.name().to_string(),
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
@@ -242,6 +245,9 @@ impl Settings {
         }
         state.thermal_guard = self.thermal_guard;
         state.thermal_limit = self.thermal_limit.clamp(THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST);
+        if let Some(root) = AutoRoot::named(&self.auto_root) {
+            state.auto_root = root;
+        }
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
         state.backup = picked(&self.backup.parts, &PARTS);

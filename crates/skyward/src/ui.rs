@@ -7,6 +7,7 @@ use crate::filework;
 use crate::fetch;
 use crate::haptics::Haptics;
 use crate::relabel;
+use crate::root;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
 use crate::modules;
@@ -1352,6 +1353,12 @@ struct Pages<'a> {
     systems_worker: Option<systems::Worker>,
     /// Installing a module through the phone's root manager, under way.
     modules_worker: Option<modules::Worker>,
+    /// 写 KernelSU 到 boot 的作业；跑着为 `Some`。
+    root_worker: Option<root::Worker>,
+    /// 写 Magisk 到 boot 的作业；跑着为 `Some`。
+    magisk_worker: Option<root::Worker>,
+    /// 读线上最新 KernelSU / Magisk 版本号。
+    versions: Option<root::Versions>,
     /// 读应用列表的线程发回来的东西；还在读时是 `Some`。
     apps_feed: Option<std::sync::mpsc::Receiver<Feed>>,
     /// A switch the system asked for, under way; then the phone starts the
@@ -1609,6 +1616,9 @@ impl<'a> Pages<'a> {
             merger: None,
             systems_worker,
             modules_worker: None,
+            root_worker: None,
+            magisk_worker: None,
+            versions: None,
             apps_feed: None,
             switch_asked: false,
             switched: false,
@@ -1814,6 +1824,9 @@ impl<'a> Pages<'a> {
         self.merge_told(now)?;
         self.systems_told(now)?;
         self.modules_told(now);
+        self.root_told(now);
+        self.magisk_told(now);
+        self.versions_told(now);
         self.data_apps_told(now);
         self.wlan_told()?;
         self.keep_settings(now)?;
@@ -2096,6 +2109,15 @@ impl<'a> Pages<'a> {
         if let Some(m) = &self.modules_worker {
             fds.push(m.fd());
         }
+        if let Some(w) = &self.root_worker {
+            fds.push(w.fd());
+        }
+        if let Some(w) = &self.magisk_worker {
+            fds.push(w.fd());
+        }
+        if let Some(v) = &self.versions {
+            fds.push(v.fd());
+        }
         fds.push(self.readings.fd());
         wait(&fds, timeout)
     }
@@ -2121,6 +2143,9 @@ impl<'a> Pages<'a> {
             || self.skyward_updater.is_some()
             || systems_busy
             || self.modules_worker.is_some()
+            || self.root_worker.is_some()
+            || self.magisk_worker.is_some()
+            || self.versions.is_some()
             || self.apps_feed.is_some();
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
@@ -2502,6 +2527,71 @@ impl Pages<'_> {
         if ended {
             self.modules_worker = None;
             self.app.set_modules(modules::read());
+        }
+    }
+
+    /// KernelSU 写入线程发回来的东西：写到哪一步、下到哪版、在线失败、
+    /// 写完没。逐条喂给 App；收尾时清掉进度条与作业。
+    fn root_told(&mut self, now: u64) {
+        let told = self.root_worker.as_ref().map(root::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                root::Event::Stage(stage) => self.app.kernel_su_progress(stage),
+                root::Event::Fetched(version) => self.app.kernel_su_fetched(version, now),
+                root::Event::Fallback(why) => self.app.kernel_su_fallback(why, now),
+                root::Event::Ended(end) => {
+                    self.app.kernel_su_ended(end, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.app.clear_root_bytes();
+            self.root_worker = None;
+            // TODO(接入): 安装后自动修补 —— 读 root::installed_root()、
+            // root::auto_kmi()/auto_module()，需要时再起一次 Worker 修补新槽。
+        }
+    }
+
+    /// Magisk 写入线程发回来的东西。
+    fn magisk_told(&mut self, now: u64) {
+        let told = self.magisk_worker.as_ref().map(root::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                root::Event::Stage(stage) => self.app.magisk_progress(stage),
+                root::Event::Fetched(_) | root::Event::Fallback(_) => {}
+                root::Event::Ended(end) => {
+                    self.app.magisk_ended(end, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.app.clear_root_bytes();
+            self.magisk_worker = None;
+        }
+    }
+
+    /// 读线上最新版本号的线程发回来的东西；两个都没读到就记失败。
+    fn versions_told(&mut self) {
+        let told = self.versions.as_ref().map(root::Versions::events).unwrap_or_default();
+        let mut done = false;
+        for ev in told {
+            match ev {
+                root::VersionEvent::Done(kernelsu, magisk) => {
+                    if kernelsu.is_none() && magisk.is_none() {
+                        self.app.mark_latest_unavailable();
+                    } else {
+                        self.app.set_latest_root(kernelsu, magisk);
+                    }
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.versions = None;
         }
     }
 
@@ -3230,6 +3320,49 @@ impl Pages<'_> {
                 }
             }
             Effect::ReadModules => self.app.set_modules(modules::read()),
+            Effect::ReadKernelSu => self.app.set_kernel_su(root::status(&self.info)),
+            Effect::InstallKernelSu { kmi, module } => {
+                ensure!(self.root_worker.is_none(), "a root is being written already");
+                ensure!(self.app.state.data == Data::Open, "the data partition is not open");
+                let slot = self.info.slot;
+                let servers = self.servers.clone();
+                self.root_worker = Some(root::Worker::start(root::Task::InstallKernelSu { kmi, slot, servers, module })?);
+            }
+            Effect::RestoreKernelSu => {
+                ensure!(self.root_worker.is_none(), "a root is being written already");
+                self.root_worker = Some(root::Worker::start(root::Task::RestoreKernelSu)?);
+            }
+            Effect::ReadMagisk => self.app.set_magisk(root::magisk_status(&self.info)),
+            Effect::InstallMagisk => {
+                ensure!(self.magisk_worker.is_none(), "a root is being written already");
+                ensure!(self.app.state.data == Data::Open, "the data partition is not open");
+                let slot = self.info.slot;
+                let servers = self.servers.clone();
+                self.magisk_worker = Some(root::Worker::start(root::Task::InstallMagisk { slot, servers })?);
+            }
+            Effect::RestoreMagisk => {
+                ensure!(self.magisk_worker.is_none(), "a root is being written already");
+                self.magisk_worker = Some(root::Worker::start(root::Task::RestoreMagisk)?);
+            }
+            Effect::CancelRoot { magisk } => {
+                if magisk {
+                    if let Some(w) = &self.magisk_worker {
+                        w.stop();
+                    }
+                    self.magisk_worker = None;
+                } else {
+                    if let Some(w) = &self.root_worker {
+                        w.stop();
+                    }
+                    self.root_worker = None;
+                }
+                self.app.clear_root_bytes();
+            }
+            Effect::ReadRootLatest => {
+                if self.versions.is_none() {
+                    self.versions = Some(root::Versions::start(self.servers.clone())?);
+                }
+            }
             Effect::KeepTiles(tiles) => {
                 self.app.state.tiles = tiles;
                 match crate::tilesmem::write(&self.app.state.tiles) {

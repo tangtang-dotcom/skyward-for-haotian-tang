@@ -296,6 +296,36 @@ impl App {
     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
             Screen::Mount => vec![Effect::ReadMounts],
+            // Root 的页与其三页进来就把现状读一遍：KernelSU、Magisk、模块。
+            Screen::Root => {
+                let mut fx = vec![Effect::ReadKernelSu, Effect::ReadMagisk];
+                if self.state.latest_kernelsu.is_none() {
+                    fx.push(Effect::ReadRootLatest);
+                }
+                if self.state.modules.is_none() {
+                    fx.push(Effect::ReadModules);
+                }
+                fx
+            }
+            Screen::KernelSu => {
+                self.state.kernel_su = None;
+                self.state.kernel_su_job = None;
+                let mut fx = vec![Effect::ReadKernelSu];
+                if self.state.latest_kernelsu.is_none() {
+                    fx.push(Effect::ReadRootLatest);
+                }
+                fx
+            }
+            Screen::KernelSuKmi => vec![Effect::ReadKernelSu],
+            Screen::Magisk => {
+                self.state.magisk = None;
+                self.state.magisk_job = None;
+                let mut fx = vec![Effect::ReadMagisk];
+                if self.state.latest_magisk.is_none() {
+                    fx.push(Effect::ReadRootLatest);
+                }
+                fx
+            }
             Screen::Filesystems => vec![Effect::ReadFilesystems],
             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
             Screen::Systems => vec![Effect::ReadSystems],

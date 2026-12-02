@@ -47,8 +47,10 @@ mod filesystem;
 mod frame;
 mod input;
 mod install;
+mod kernel_su;
 mod keys;
 mod manager;
+mod magisk;
 mod modules;
 mod mount;
 mod nav;
@@ -79,6 +81,8 @@ pub use entry::*;
 pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
+pub use kernel_su::*;
+pub use magisk::*;
 pub use manager::*;
 pub use mount::*;
 pub use prefs::*;
@@ -229,6 +233,14 @@ pub enum Screen {
     Serve,
     /// 在线下载：粘贴网址把文件下到 /sdcard/Download。
     Fetch,
+    /// Root 管理：KernelSU / Magisk / 模块的汇总入口。
+    Root,
+    /// KernelSU：装/恢复、KMI、在线版本。
+    KernelSu,
+    /// KernelSU 的 KMI 列表。
+    KernelSuKmi,
+    /// Magisk：装/恢复、在线版本。
+    Magisk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +286,10 @@ pub enum Confirm {
     ImageDelete,
     /// 卸载详情页显示的应用。
     DeleteApp,
+    /// 把选好的 KMI 写进当前槽的 boot。
+    KernelSu,
+    /// 把 Magisk 写进当前槽。
+    Magisk,
 }
 
 /// What a control does when touched.
@@ -492,6 +508,16 @@ pub enum Action {
     FetchStop,
     /// 从 /sdcard/Download/link.txt 读链接。
     FetchFromFile,
+    /// 选 KMI 列表里这个位置的 KMI 来写。
+    KernelSuKmi(usize),
+    /// 用 KMI 自带的内置模块，不用本地选的。
+    KernelSuModuleBuiltIn,
+    /// 把备份的 KernelSU 原厂 boot 写回去。
+    RestoreKernelSu,
+    /// 把备份的 Magisk 原厂 boot 写回去。
+    RestoreMagisk,
+    /// 轮换「安装后自动修补」：关 → KernelSU → Magisk → 关。
+    SetAutoRoot(AutoRoot),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -763,6 +789,22 @@ pub enum Effect {
     Fetch(String),
     /// 停止在线下载。
     StopFetch,
+    /// 读 KernelSU 状态。
+    ReadKernelSu,
+    /// 取最新 KernelSU 写当前槽；`kmi` 与可选本地模块路径。
+    InstallKernelSu { kmi: String, module: Option<String> },
+    /// 恢复 KernelSU 换掉的原厂 boot。
+    RestoreKernelSu,
+    /// 读 Magisk 状态。
+    ReadMagisk,
+    /// 把 Magisk 写进当前槽。
+    InstallMagisk,
+    /// 恢复 Magisk 换掉的原厂 boot。
+    RestoreMagisk,
+    /// 手指把卡滑回（没滑到底）：停正在写的那一个。
+    CancelRoot { magisk: bool },
+    /// 读线上最新 KernelSU / Magisk 版本号。
+    ReadRootLatest,
 }
 
 /// Where a finger came down on the glass, in screen pixels: kept to compare

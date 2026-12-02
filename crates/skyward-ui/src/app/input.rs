@@ -517,6 +517,8 @@ impl App {
                     self.repaint_confirm(&t, f, which, track);
                     if done {
                         fx.extend(self.confirmed(which, now));
+                    } else {
+                        fx.extend(self.unconfirmed(which, now));
                     }
                 }
                 Drag::Pattern => fx.extend(self.drawn(now)),
@@ -719,6 +721,7 @@ impl App {
                     fx.extend(self.confirmed(which, now));
                 } else {
                     self.say(self.state.lang.pick(texts::toast::HOLD_POWER), now);
+                    fx.extend(self.unconfirmed(which, now));
                 }
             }
             Press::Volume { .. } | Press::Spent => {}

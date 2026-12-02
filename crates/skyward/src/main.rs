@@ -29,6 +29,8 @@ mod keys;
 mod merge;
 #[cfg(target_os = "android")]
 mod modules;
+#[cfg(target_os = "android")]
+mod root;
 #[cfg(any(target_os = "android", test))]
 mod charge;
 #[cfg(target_os = "android")]
