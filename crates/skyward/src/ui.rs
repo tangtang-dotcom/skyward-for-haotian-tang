@@ -1373,6 +1373,12 @@ struct Pages<'a> {
     servers: Servers,
     /// The WLAN, on a phone whose driver the recovery brings up.
     wlan: Option<wlan::Worker>,
+    /// 记住的几张网，后台从 /metadata 那份名单里读来。
+    wlan_saved: Vec<crate::wlanmem::Saved>,
+    /// 刚连上那一张的密码，连上后写进名单。
+    wlan_password: Option<String>,
+    /// 这一张的密码已经记下了（连上写过，或本来就在名单里）。
+    wlan_kept: bool,
     scanned_at: Instant,
     /// Asking the update server, and downloading the full package.
     checker: Option<updates::Worker>,
@@ -1629,6 +1635,9 @@ impl<'a> Pages<'a> {
             switched: false,
             servers: Arc::new(Mutex::new(Vec::new())),
             wlan: None,
+            wlan_saved: Vec::new(),
+            wlan_password: None,
+            wlan_kept: false,
             scanned_at: Instant::now(),
             checker: None,
             downloader: None,
@@ -1770,6 +1779,11 @@ impl<'a> Pages<'a> {
                 None
             });
             self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
+        }
+        // 开机先照名单开无线：自动连接打开时，先试着打开射频，并把记住的网列出来。
+        self.reload_saved();
+        if self.app.state.wlan_auto && self.wlan.is_some() {
+            wlan_worker(&self.wlan)?.send(wlan::Command::On);
         }
         self.scanned_at = Instant::now();
         self.app.state.update_server = cfg.update.is_some();
@@ -2781,6 +2795,24 @@ impl Pages<'_> {
         }
     }
 
+    /// 从 /metadata 那份名单里读一遍记住的网，同步给页面：名字、保护方式、
+    /// 以及自动连接与记住密码两个开关的状态。
+    fn reload_saved(&mut self) {
+        let kept = crate::wlanmem::read();
+        self.wlan_saved = kept.networks.clone();
+        self.app.state.wlan_saved = kept
+            .networks
+            .iter()
+            .map(|s| skyward_ui::app::SavedWlan {
+                ssid: s.ssid.clone(),
+                name: String::from_utf8_lossy(&s.ssid).to_string(),
+                security: s.security.clone(),
+            })
+            .collect();
+        self.app.state.wlan_auto = kept.auto;
+        self.app.state.wlan_keep = kept.keep;
+    }
+
     /// What the WLAN told; its page scans again now and then while it
     /// shows, as the stock settings do.
     fn wlan_told(&mut self) -> Result<()> {
@@ -2790,6 +2822,29 @@ impl Pages<'_> {
             }
             if let Some(t) = traffic {
                 self.app.set_traffic(t);
+            }
+        }
+        // 记住密码：刚连上就把这一张的密码写进名单；密码被拒就把这一张从名单里删掉。
+        if self.app.state.wlan_keep && !self.wlan_kept {
+            let joined = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref());
+            let connected = joined.is_some_and(|j| matches!(&j.stage, Joining::Connected(_)));
+            let refused = joined.is_some_and(|j| matches!(&j.stage, Joining::WrongPassword));
+            let pair = joined.map(|j| (j.ssid.clone(), j.security.clone()));
+            if connected && let Some((ssid, security)) = pair.clone() {
+                self.wlan_kept = true;
+                if let Some(password) = self.wlan_password.clone() {
+                    match crate::wlanmem::save(&ssid, password.as_str(), security) {
+                        Ok(()) => self.reload_saved(),
+                        Err(e) => {
+                            let _ = skyward_sys::kmsg(&format!("the network's password is not kept: {e:#}"));
+                        }
+                    }
+                }
+            } else if refused && let Some((ssid, _)) = pair {
+                self.wlan_kept = true;
+                let _ = crate::wlanmem::forget(&ssid);
+                self.reload_saved();
+                self.wlan_password = None;
             }
         }
         let wlan_on = self.app.state.wlan.as_ref().is_some_and(|w| w.power == WlanPower::On);
@@ -3701,7 +3756,26 @@ impl Pages<'_> {
                 wlan_worker(&self.wlan)?.send(wlan::Command::Scan);
             }
             Effect::JoinWlan { ssid, name, security, password } => {
+                self.wlan_password = Some(password.0.clone());
+                self.wlan_kept = false;
                 wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0, remember: true })
+            }
+            Effect::JoinKept { ssid, name, security } => {
+                let password = self.wlan_saved.iter().find(|s| s.ssid == ssid).map(|s| s.password.clone());
+                let Some(password) = password else { return Ok(()) };
+                self.wlan_password = Some(password.clone());
+                self.wlan_kept = true;
+                wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password, remember: true })
+            }
+            Effect::ForgetKept { ssid } => {
+                crate::wlanmem::forget(&ssid)?;
+                self.reload_saved();
+            }
+            Effect::WlanAuto(on) => {
+                crate::wlanmem::set_auto(on)?;
+            }
+            Effect::WlanKeep(on) => {
+                crate::wlanmem::set_keep(on)?;
             }
             Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
             Effect::CheckUpdate => self.check_update()?,

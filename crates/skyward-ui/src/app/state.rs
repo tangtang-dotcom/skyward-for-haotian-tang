@@ -131,6 +131,14 @@ pub struct VbmetaCopy {
     pub made: i64,
 }
 
+/// 记住的一张网：名字、SSID 与保护方式；密码不在这里，后台从名单里取来去连。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedWlan {
+    pub ssid: Vec<u8>,
+    pub name: String,
+    pub security: Security,
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -324,6 +332,12 @@ pub struct State {
     /// The WLAN, as the runtime last told it; none on a phone whose WLAN the
     /// recovery does not bring up.
     pub wlan: Option<Wlan>,
+    /// 记住的几张网（名字、SSID、保护方式），最近用过的在前；开机按它挨个试。
+    pub wlan_saved: Vec<SavedWlan>,
+    /// 开机就打开无线（自动连接）。
+    pub wlan_auto: bool,
+    /// 连上的网把密码留下（记住密码）。
+    pub wlan_keep: bool,
     /// The network the password page is for, and what is typed there.
     pub joining: Option<Network>,
     /// The network the details page is of, as it was found.
@@ -545,6 +559,9 @@ impl Default for State {
             part_work: None,
             update: Standing::None,
             wlan: None,
+            wlan_saved: Vec::new(),
+            wlan_auto: false,
+            wlan_keep: false,
             joining: None,
             details: None,
             adding: None,

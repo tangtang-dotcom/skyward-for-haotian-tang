@@ -3134,8 +3134,16 @@ pub fn wlan(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
     let on = !matches!(w.power, Power::Off | Power::Failed(_));
-    let switch = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::page::WLAN)).trail(Trail::Switch(on))]);
-    out.extend(hits(&switch.rows, &[Action::Toggle(Switch::Wlan)]));
+    let switch = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(texts::page::WLAN)).trail(Trail::Switch(on)),
+        Row::new(l.pick(texts::wlan::WLAN_AUTO)).trail(Trail::Switch(s.wlan_auto)),
+        Row::new(l.pick(texts::wlan::WLAN_KEEP)).trail(Trail::Switch(s.wlan_keep)),
+    ]);
+    out.extend(hits(&switch.rows, &[
+        Action::Toggle(Switch::Wlan),
+        Action::Toggle(Switch::WlanAuto),
+        Action::Toggle(Switch::WlanKeep),
+    ]));
     let mut y = switch.bottom;
     match &w.power {
         Power::Off => y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wlan::TURN_ON_NOTE)),
@@ -3170,6 +3178,26 @@ pub fn wlan(cx: &Ctx) -> Frame {
             }
             let others: Vec<(usize, &Network)> =
                 w.networks.iter().enumerate().filter(|(_, n)| w.joined.as_ref().is_none_or(|j| j.ssid != n.ssid)).collect();
+            // 记住的那几张网：附近扫不到也能连，连上的标一句「已连接」。
+            if !s.wlan_saved.is_empty() {
+                let on = w.joined.as_ref().map(|j| j.ssid.clone());
+                let head = l.pick(texts::wlan::SAVED_NETWORKS);
+                y = widgets::section(&mut c, t, f, y + t.m.card_gap, head);
+                let rows: Vec<Row> = s
+                    .wlan_saved
+                    .iter()
+                    .map(|n| {
+                        let mut row = Row::new(&n.name).trail(Trail::Network { locked: locked(n.security) });
+                        if on.as_deref() == Some(n.ssid.as_slice()) {
+                            row.sub = Some(l.pick(texts::wlan::CONNECTED));
+                        }
+                        row
+                    })
+                    .collect();
+                let kept = widgets::list(&mut c, t, f, y, &rows);
+                out.extend(hits(&kept.rows, &(0..s.wlan_saved.len()).map(Action::JoinKept).collect::<Vec<_>>()));
+                y = kept.bottom;
+            }
             let (below, rescan) = widgets::section_action(&mut c, t, f, y, l.pick(texts::wlan::NEARBY), l.pick(texts::wlan::REFRESH));
             out.push(Hit { rect: rescan, action: Action::Rescan });
             y = below;

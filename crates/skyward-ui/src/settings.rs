@@ -80,6 +80,13 @@ pub struct Settings {
     pub thermal_limit: u8,
     /// 安装后自动修补新槽选哪个 Root，按名字：none / kernelsu / magisk。
     pub auto_root: String,
+    /// The WLAN comes up by itself as the recovery starts.
+    #[serde(default)]
+    pub wlan_auto: bool,
+    /// A network joined by hand is kept, to be joined by itself at the next
+    /// start. Kept unless turned off, as earlier versions always kept one.
+    #[serde(default = "yes")]
+    pub wlan_keep: bool,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
@@ -172,6 +179,8 @@ impl Settings {
             thermal_guard: state.thermal_guard,
             thermal_limit: state.thermal_limit,
             auto_root: state.auto_root.name().to_string(),
+            wlan_auto: state.wlan_auto,
+            wlan_keep: state.wlan_keep,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
@@ -245,6 +254,8 @@ impl Settings {
         }
         state.thermal_guard = self.thermal_guard;
         state.thermal_limit = self.thermal_limit.clamp(THERMAL_LIMIT_LEAST, THERMAL_LIMIT_MOST);
+        state.wlan_auto = self.wlan_auto;
+        state.wlan_keep = self.wlan_keep;
         if let Some(root) = AutoRoot::named(&self.auto_root) {
             state.auto_root = root;
         }
@@ -263,6 +274,12 @@ impl Settings {
             state.logs_to = at;
         }
     }
+}
+
+/// The value the WLAN "keep networks" switch has unless the file says
+/// otherwise: on, as earlier versions always kept a network joined by hand.
+fn yes() -> bool {
+    true
 }
 
 /// The names of those of `all` that are `ticked`.

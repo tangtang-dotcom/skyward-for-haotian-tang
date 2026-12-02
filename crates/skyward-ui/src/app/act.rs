@@ -154,6 +154,8 @@ impl App {
                     Switch::RememberPassword => &mut self.state.remember_password,
                     Switch::AlwaysOn => &mut self.state.always_on,
                     Switch::DoubleTap => &mut self.state.double_tap,
+                    Switch::WlanAuto => &mut self.state.wlan_auto,
+                    Switch::WlanKeep => &mut self.state.wlan_keep,
                     Switch::ThermalGuard => &mut self.state.thermal_guard,
                     Switch::Wlan | Switch::SystemTimeZone | Switch::ChargeStep(_) => {
                         unreachable!("the switch is turned above")
@@ -164,6 +166,12 @@ impl App {
                 self.refresh();
                 if switch == Switch::FileTransfer {
                     return vec![Effect::FileTransfer(now_on)];
+                }
+                if switch == Switch::WlanAuto {
+                    return vec![Effect::WlanAuto(now_on)];
+                }
+                if switch == Switch::WlanKeep {
+                    return vec![Effect::WlanKeep(now_on)];
                 }
                 // Turning remembering off takes the kept credential away,
                 // not only the copy the pages hold: a password left on the
@@ -586,9 +594,47 @@ impl App {
                     self.open(Screen::WlanNetwork);
                 }
             }
+            Action::JoinKept(k) => {
+                if let Some(saved) = self.state.wlan_saved.get(k).cloned() {
+                    return vec![Effect::JoinKept { ssid: saved.ssid, name: saved.name, security: saved.security }];
+                }
+            }
+            Action::KeptDetails(k) => {
+                if let Some(saved) = self.state.wlan_saved.get(k) {
+                    let network = Network {
+                        ssid: saved.ssid.clone(),
+                        name: saved.name.clone(),
+                        signal: 0,
+                        frequency: 0,
+                        bands: Default::default(),
+                        security: saved.security,
+                    };
+                    self.state.details = Some(network);
+                    self.open(Screen::WlanNetwork);
+                }
+            }
+            Action::ForgetKept(k) => {
+                if let Some(saved) = self.state.wlan_saved.get(k) {
+                    return vec![Effect::ForgetKept { ssid: saved.ssid.clone() }];
+                }
+            }
             Action::LeaveNetwork => {
+                let here = self.state.details.as_ref().map(|n| n.ssid.clone());
+                let joined = self.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).map(|j| j.ssid.clone());
                 let mut fx = self.back(now);
-                fx.push(Effect::LeaveWlan);
+                match here {
+                    Some(ssid) => {
+                        let saved = self.state.wlan_saved.iter().any(|s| s.ssid == ssid);
+                        if saved {
+                            fx.push(Effect::ForgetKept { ssid: ssid.clone() });
+                            self.state.wlan_saved.retain(|s| s.ssid != ssid);
+                        }
+                        if Some(ssid) == joined || !saved {
+                            fx.push(Effect::LeaveWlan);
+                        }
+                    }
+                    None => fx.push(Effect::LeaveWlan),
+                }
                 return fx;
             }
             Action::Rescan => return vec![Effect::ScanWlan],

@@ -31,6 +31,10 @@ pub enum Switch {
     /// over.
     KeepRecovery,
     Wlan,
+    /// Open the WLAN as the recovery starts.
+    WlanAuto,
+    /// Keep the password of the network joined last, beside the network.
+    WlanKeep,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
     /// Keep the screen lock that opens the data partition, and try it by

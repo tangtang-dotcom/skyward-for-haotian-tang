@@ -439,6 +439,12 @@ pub enum Action {
     /// The network chosen: its password again once refused, its details
     /// otherwise.
     OpenJoined,
+    /// 连名单里记住的那一张：密码由后台从 /metadata 那份名单里取。
+    JoinKept(usize),
+    /// 打开名单里记住的那一张的详情页（附近可能根本没扫到它）。
+    KeptDetails(usize),
+    /// 把名单里记住的那一张删掉（密码一起）。
+    ForgetKept(usize),
     /// Leave the network joined, and forget it.
     LeaveNetwork,
     /// Look for the networks in range again.
@@ -774,8 +780,16 @@ pub enum Effect {
     /// Turn the WLAN on or off; how it stands comes back with
     /// [`App::set_wlan`].
     Wlan(bool),
+    /// Keep the WLAN open as the recovery starts, or stop keeping it so.
+    WlanAuto(bool),
+    /// Keep the password of the network joined last, or forget it.
+    WlanKeep(bool),
     ScanWlan,
     JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret },
+    /// 连名单里记住的那一张：密码不在页面上，从 /metadata 那份名单里取。
+    JoinKept { ssid: Vec<u8>, name: String, security: Security },
+    /// 把记住的那一张从名单里删掉（密码一起）。
+    ForgetKept { ssid: Vec<u8> },
     LeaveWlan,
     /// Ask the update server for the newest system, telling what it
     /// answered with [`App::update_checked`].
