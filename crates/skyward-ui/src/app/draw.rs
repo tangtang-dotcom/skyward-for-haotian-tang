@@ -943,7 +943,7 @@ impl App {
             // quarter of the screen more each frame, so it is drawn across
             // early in the slide; all of it once a row of it is held.
             let wide = match (slide, &self.turn) {
-                (Some((at, _, _)), Some(turn)) if !turn.back && self.row_press.is_none() => {
+                (Some((at, _, _)), Some(turn)) if !turn.back && self.row_press.is_none() && self.state.wallpaper_paper.is_none() => {
                     (self.w - at.clamp(0, self.w as i32) as u32).max(self.cols + self.w / 4)
                 }
                 _ => self.w,

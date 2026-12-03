@@ -29,6 +29,9 @@ const ALSO: &str = "android.hardware.vibrator.IVibrator/default";
 // The interface's methods, numbered in the order it declares them:
 // getCapabilities, off, on, perform.
 const PERFORM: u32 = 4;
+// off() stops whatever is playing and frees the HAL's DynamicEffectThread, so
+// the next click is not skipped as "still playing" (TWRP's *_FIX_OFF).
+const OFF: u32 = 2;
 
 // The predefined effects the system knows, by the number the interface takes.
 const EFFECT_CLICK: i32 = 0;
@@ -83,6 +86,16 @@ impl Vibrator {
         Ok(())
     }
 
+    /// Stop whatever the HAL is playing, so its effect thread is free for the
+    /// next click. A failure is ignored: it is only a reset.
+    fn stop(&self, handle: &Handle<'_>) {
+        let parcel = Parcel::call(INTERFACE);
+        if let Ok(reply) = handle.transact(OFF, &parcel) {
+            let mut read = reply.read();
+            let _ = status::ok(&mut read);
+        }
+    }
+
     /// Ask the service to play a predefined effect.
     fn perform(&self, effect: i32, strength: i32) -> Result<()> {
         let outcome = (|| -> Result<()> {
@@ -97,6 +110,7 @@ impl Vibrator {
                 Some(handle) => handle,
                 None => bail!("the vibrator service ({NAME} / {ALSO}) is not registered yet"),
             };
+            self.stop(&handle);
             match self.call(&handle, effect, None) {
                 Ok(()) => return Ok(()),
                 Err(two) => match self.call(&handle, effect, Some(strength)) {
