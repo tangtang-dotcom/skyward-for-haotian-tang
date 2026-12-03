@@ -180,6 +180,8 @@ jobs:
             --firmware cs40l26-dbc.bin=stock/firmware/cs40l26-dbc.bin \
             --firmware cs40l26-a2h.bin=stock/firmware/cs40l26-a2h.bin \
             --omapi resources/omapi \
+            --overlay odm=resources/vibrator/odm \
+            --overlay vendor/lib64=resources/vibrator/vendor_lib64 \
             --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 

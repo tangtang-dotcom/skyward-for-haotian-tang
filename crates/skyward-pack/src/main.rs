@@ -93,6 +93,10 @@ enum Cmd {
         /// ramdisk, for the configuration to start.
         #[arg(long)]
         omapi: Option<PathBuf>,
+        /// A directory tree laid into the recovery ramdisk at `dest`, as
+        /// dest=local-dir (0755 under bin/, else 0644).
+        #[arg(long = "overlay")]
+        overlay: Vec<String>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -136,7 +140,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, firmware, modules, omapi, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, firmware, modules, omapi, overlay, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -166,6 +170,12 @@ fn main() -> Result<()> {
                 let (name, from) = file.split_once('=').with_context(|| "--firmware takes name=local-file")?;
                 ensure!(!name.is_empty() && !name.starts_with('/') && !name.contains(".."), "{name} is not a firmware name");
                 put(&mut rd, &format!("lib/firmware/{name}"), 0o644, read(&PathBuf::from(from))?)?;
+            }
+            for spec in &overlay {
+                let (dest, from) = spec.split_once('=').with_context(|| "--overlay takes dest=local-dir")?;
+                let dest = dest.trim_matches('/');
+                ensure!(!dest.is_empty() && !dest.contains(".."), "{dest} is not a ramdisk folder");
+                install_overlay(&mut rd, &PathBuf::from(from), dest, &read)?;
             }
             for file in modules {
                 let (name, from) = file.split_once('=').with_context(|| "--module takes name.ko=local-file")?;
@@ -329,6 +339,30 @@ const OMAPI_FILES: [(&str, &str, u32); 2] = [
 /// A stock recovery that already carries the service keeps its own: the two
 /// would answer to the same name, and the second to register would replace
 /// the first.
+/// Lay a directory tree into the ramdisk at `dest`, keeping executable bits on
+/// anything under a `bin/` folder or ending in `.sh`.
+fn install_overlay(rd: &mut Ramdisk, root: &std::path::Path, dest: &str, read: &impl Fn(&PathBuf) -> Result<Vec<u8>>) -> Result<()> {
+    fn walk(rd: &mut Ramdisk, dir: &std::path::Path, rel: &str, dest: &str, read: &impl Fn(&PathBuf) -> Result<Vec<u8>>) -> Result<()> {
+        let mut items: Vec<_> = std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))?.collect::<std::io::Result<Vec<_>>>()?;
+        items.sort_by_key(|e| e.file_name());
+        for e in items {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if p.is_dir() {
+                walk(rd, &p, &r, dest, read)?;
+            } else {
+                let exec = r.starts_with("bin/") || r.contains("/bin/") || name.ends_with(".sh");
+                let mode = if exec { 0o755 } else { 0o644 };
+                let bytes = read(&p)?;
+                put(rd, &format!("{dest}/{r}"), mode, bytes)?;
+            }
+        }
+        Ok(())
+    }
+    walk(rd, root, "", dest, read)
+}
+
 fn install_omapi(rd: &mut Ramdisk, stage: &Path, read: &impl Fn(&PathBuf) -> Result<Vec<u8>>) -> Result<()> {
     if rd.find(OMAPI_FILES[0].1).is_some() {
         return Ok(());
