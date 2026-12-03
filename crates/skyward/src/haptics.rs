@@ -204,8 +204,44 @@ pub fn bring_up(cfg: &skyward_config::Haptics, sources: &[String]) -> Result<()>
                 }
             }
         }
+        bring_up_vibrator_hal();
     }
     Ok(())
+}
+
+/// TWRP/YARP 做法：设原厂 vibratorfeature HAL 属性、把 cs40l26 校准节点交给 system。
+fn bring_up_vibrator_hal() {
+    use std::os::unix::fs::PermissionsExt;
+    for file in ["/odm/etc/build.prop", "/vendor/etc/build.prop"] {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') { continue; }
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let k = k.trim();
+                if k.starts_with("sys.haptic.")
+                    || k.starts_with("ro.odm.mm.vibrator.")
+                    || k.starts_with("ro.vendor.audio.A2H.")
+                    || k == "persist.vendor.audio.vibrator.miui_sys_path"
+                {
+                    let _ = skyward_sys::set_prop(k, v.trim());
+                }
+            }
+        }
+    }
+    let _ = skyward_sys::set_prop("vendor.haptic.calibrate.done", "1");
+    let _ = std::fs::create_dir_all("/mnt/vendor/persist/haptics");
+    for n in 0..=10 {
+        for f in ["redc_stored", "f0_stored", "q_stored"] {
+            let p = format!("/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/calibration/{f}");
+            if let Ok(md) = std::fs::metadata(&p) {
+                let _ = std::os::unix::fs::chown(&p, Some(1000), Some(1000));
+                let mut perm = md.permissions();
+                perm.set_mode(0o666);
+                let _ = std::fs::set_permissions(&p, perm);
+            }
+        }
+    }
 }
 
 /// Unbind each configured driver from its device and bind it back, so the

@@ -5,6 +5,8 @@ use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::fetch;
 use crate::haptics::Haptics;
+#[cfg(target_os = "android")]
+use crate::vibrator::Vibrator;
 use crate::relabel;
 use crate::root;
 use crate::input::{monotonic_ms, Event, Inputs};
@@ -1316,7 +1318,10 @@ struct Pages<'a> {
     touch_known: bool,
     /// adbd and fastbootd ask over it to go over to fastboot and back.
     control: Option<Control>,
-    haptics: Option<Haptics>,    backlight: Backlight,
+    haptics: Option<Haptics>,
+    #[cfg(target_os = "android")]
+    vibrator: Option<Vibrator>,
+    backlight: Backlight,
     keeper: Keeper,
     shown_clock: String,
     /// The page shown first, until it has been told it shows.
@@ -1491,6 +1496,8 @@ impl<'a> Pages<'a> {
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
+        #[cfg(target_os = "android")]
+        let vibrator = Vibrator::open().ok();
         let backlight = Backlight::open()?;
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
@@ -1640,6 +1647,8 @@ impl<'a> Pages<'a> {
             touch_known: false,
             control,
             haptics,
+            #[cfg(target_os = "android")]
+            vibrator,
             backlight,
             keeper,
             shown_clock: String::new(),
@@ -1955,6 +1964,16 @@ impl<'a> Pages<'a> {
 
     /// One click of the motor at the strength the settings say.
     fn click(&mut self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            let s = self.app.state.vibration;
+            let strength = if s >= 0.66 { 2 } else if s >= 0.2 { 1 } else { 0 };
+            if let Some(v) = &self.vibrator {
+                if v.click(strength).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
         if let Some(h) = &mut self.haptics {
             h.click(self.app.state.vibration)?;
         }
@@ -1963,6 +1982,14 @@ impl<'a> Pages<'a> {
 
     /// The two ticks of the screen going off.
     fn ticks(&mut self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(v) = &self.vibrator {
+                if v.tick(1).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;
         }
