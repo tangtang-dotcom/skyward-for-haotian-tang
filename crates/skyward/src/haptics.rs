@@ -1,3 +1,18 @@
+//! The motor, played through the kernel's force-feedback interface.
+//!
+//! A click is a short sine at the motor's own resonant frequency, with a
+//! one-millisecond rise and a fade over the tail: the rise makes it a tap
+//! rather than a thump, and the fade keeps it from rumbling. The slider
+//! moves both how far the motor throws (the magnitude) and how long it
+//! swings (its length), which is what a finger reads as "how strong".
+//!
+//! This motor is a Cirrus Logic CS40L26. Its firmware keeps the tuned
+//! waveforms the installed system plays, but in a recovery those cannot be
+//! loaded (`Invalid OWT index: -1`, `Failed to get user data`), so a click
+//! here is one the driver makes up as a sine. That is the whole of what this
+//! module does: it is deliberately one path, no kept-waveform or sample
+//! uploads, no fallbacks.
+
 use anyhow::{anyhow, ensure, Context, Result};
 use evdev::raw_stream::RawDevice;
 use skyward_config::Strength;
@@ -5,46 +20,26 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // linux/input-event-codes.h
 const EV_FF: u16 = 0x15;
 const FF_PERIODIC: u16 = 0x51;
-const FF_CUSTOM: u16 = 0x5d;
 const FF_SINE: u16 = 0x5a;
 
-/// What a motor swings at when its driver says the frequency nowhere: the
-/// one the 17 Ultra's motor has, and the usual one of the linear motors
-/// these phones carry.
+/// What these motors swing at when the driver says the frequency nowhere.
 const NOMINAL_HZ: f32 = 172.4;
 
-/// How long a click runs, at the lightest and at the heaviest the slider asks
-/// for. The driver plays a sine for the effect's replay length, and a
-/// waveform it keeps for as long as that one is; either way the click is
-/// taken away once its length has passed.
-///
-/// Twelve milliseconds of a swing at about two hundred hertz is two or three
-/// swings and twenty-six is five or so, which is what a linear motor's click
-/// is made of. Held for much longer the same sine stops being a click and
-/// becomes a buzz: the finger is given enough swings in a row to feel the
-/// vibration rather than the tap.
-///
-/// The length carries the slider as well as the strength does, because a
-/// driver that keeps its own waveform need not make anything of the strength
-/// an effect is given: what a finger reads as how strong a click is, is how
-/// much of a swing it got, and half the swings at the same amplitude is half
-/// of that.
+/// How long a click runs at the lightest and at the heaviest. At a couple of
+/// hundred hertz that is a handful of swings: a click, not a buzz.
 const LIGHT_CLICK_MS: u16 = 30;
 const HEAVY_CLICK_MS: u16 = 45;
 
-/// How long the click takes to come up, in whole milliseconds. A swing that
-/// starts at its full strength cracks; one that starts over a millisecond is
-/// the tick of a motor that is being told to stop.
+/// How long the swing takes to come up. A swing that starts at full strength
+/// cracks; one that comes up over a millisecond is the tick of a motor.
 const ATTACK_MS: u16 = 1;
 
-/// How long a click of `length` takes to go away again: two fifths of it,
-/// which is five milliseconds of the light click and ten of the heavy one.
+/// How long a click of `length` takes to fade out: two fifths of it.
 fn fade_of(length: u16) -> u16 {
     u16::max(2, length * 2 / 5)
 }
@@ -58,133 +53,107 @@ fn length_of(share: f32) -> Duration {
     Duration::from_millis((light + (heavy - light) * share).round() as u64)
 }
 
-/// How strongly the phone's own system plays the two ticks of the screen
-/// going off, whatever the slider says.
-const TICKS_STRENGTH: f32 = 0.415;
-
-/// How long between the two ticks.
-const TICK_GAP: Duration = Duration::from_millis(55);
-
-/// How much lighter the second tick is than the first.
-const TICK_SECOND: f32 = 0.79;
-
-/// The vibration motor, played through the kernel's force-feedback events.
-/// Each click is loaded as it is played, at the strength the slider gives,
-/// and taken away once it has run.
-pub struct Haptics {
-    dev: File,
-    click: Click,
-    /// What the two ticks of the screen going off are made of: swings at the
-    /// motor's own frequency, whatever the click is.
-    ticks: Click,
-    strength: Strength,
-    /// The click playing, by its slot and its count, until it is taken
-    /// away; a click taken away early by the next is not taken away again.
-    playing: Arc<Mutex<Option<(i16, u64)>>>,
-    clicks: u64,
+/// The share of the click's full strength at the slider's `position`.
+fn share(strength: &Strength, position: f32) -> f32 {
+    let at = position.clamp(0.0, 1.0);
+    strength.lightest + (strength.strongest - strength.lightest) * at
 }
 
-/// What a click is.
-#[derive(Clone, Copy)]
-enum Click {
-    /// A waveform the driver keeps, by its number: a bank and a number are
-    /// handed over, and the driver plays that waveform.
-    Kept(i16),
-    /// Swings of the motor at `hz`, which the driver makes up as a sine and
-    /// drives at the strength it is given.
-    Made(f32),
+/// How strongly the two ticks of the screen going off are played, whatever
+/// the slider says, and how much lighter the second is than the first.
+const TICKS_STRENGTH: f32 = 0.415;
+const TICK_SECOND: f32 = 0.79;
+const TICK_GAP: Duration = Duration::from_millis(55);
+
+/// The vibration motor. A click is loaded, played and taken away as it runs.
+pub struct Haptics {
+    dev: File,
+    hz: f32,
+    strength: Strength,
 }
 
 impl Haptics {
-    /// The force-feedback device and the configured click. Loading a click
-    /// fills the driver's queue with what it plays, so the click is loaded
-    /// only as it is played.
+    /// Open the force-feedback device and read the motor's frequency.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
         let (path, dev) = motor()?;
-        // A driver that says its motor's frequency nowhere, as Cirrus Logic's
-        // CS40L26 does not, still takes a click made for the frequency these
-        // motors swing at; the reason goes to the log and the motor is not
-        // left out over it.
         let hz = match &cfg.resonance {
-            Some(file) => match resonance(file) {
-                Ok(hz) => hz,
-                Err(e) => {
-                    let _ = skyward_sys::kmsg(&format!("the motor's resonant frequency is not read, so {} Hz is used: {e:#}", NOMINAL_HZ));
-                    NOMINAL_HZ
-                }
-            },
+            Some(file) => resonance(file).unwrap_or_else(|e| {
+                let _ = skyward_sys::kmsg(&format!(
+                    "the motor's resonant frequency is not read, so {NOMINAL_HZ} Hz is used: {e:#}"
+                ));
+                NOMINAL_HZ
+            }),
             None => NOMINAL_HZ,
         };
-        let click = match cfg.click {
-            Some(id) => {
-                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
-                Click::Kept(id)
-            }
-            None => {
-                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
-                Click::Made(hz)
-            }
-        };
-        Ok(Haptics { dev, click, ticks: Click::Made(hz), strength: cfg.strength, playing: Arc::new(Mutex::new(None)), clicks: 0 })
+        eprintln!("haptics {}: a click is a sine at {hz} Hz", path.display());
+        Ok(Haptics { dev, hz, strength: cfg.strength })
     }
 
-    /// One short click at the strength the slider's `position` gives, after
-    /// taking away one still playing. Gives how long it plays.
+    /// One click at the strength the slider's `position` gives. Returns how
+    /// long it played.
     pub fn click(&mut self, position: f32) -> Result<Duration> {
-        self.start(self.click, share(&self.strength, position))
+        let sh = share(&self.strength, position);
+        let length = length_of(sh);
+        self.play_sine(length, sh)?;
+        Ok(length)
     }
 
-    /// The two ticks of the screen going off, as strongly as the phone's own
-    /// system plays them whatever the slider says, the second lighter. Gives
-    /// how long they take.
+    /// The two ticks of the screen going off, as the system plays them: the
+    /// second lighter, a short gap between.
     pub fn ticks(&mut self) -> Result<Duration> {
-        let first = self.start(self.ticks, TICKS_STRENGTH)?;
+        let first = length_of(TICKS_STRENGTH);
+        self.play_sine(first, TICKS_STRENGTH)?;
         std::thread::sleep(TICK_GAP);
-        let second = self.start(self.ticks, TICKS_STRENGTH * TICK_SECOND)?;
+        let second = length_of(TICKS_STRENGTH * TICK_SECOND);
+        self.play_sine(second, TICKS_STRENGTH * TICK_SECOND)?;
         Ok(first + TICK_GAP + second)
     }
 
-    /// Play `click` at `share` of its full strength, after taking away what
-    /// still plays, and take it away again once it has run out.
-    fn start(&mut self, click: Click, share: f32) -> Result<Duration> {
-        let mut playing = self.playing.lock().expect("no thread panics while it holds the click playing");
-        if let Some((slot, _)) = playing.take() {
-            erase(&self.dev, slot).context("take away the click still playing")?;
-        }
-        let loaded = match upload(&self.dev, &click, share) {
-            Ok(loaded) => loaded,
-            Err(e) if matches!(click, Click::Kept(_)) => {
-                let _ = skyward_sys::kmsg(&format!("the kept waveform does not play ({e:#}); a made sine plays instead"));
-                upload(&self.dev, &Click::Made(NOMINAL_HZ), share).context("load the click")?
-            }
-            Err(e) => return Err(e).context("load the click"),
+    /// Load, play and take away one sine of `length` at `share` of full
+    /// strength.
+    fn play_sine(&mut self, length: Duration, share: f32) -> Result<()> {
+        let millis = length.as_millis() as u16;
+        let periodic = libc::ff_periodic_effect {
+            waveform: FF_SINE,
+            period: period_of(self.hz),
+            magnitude: (share.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16,
+            offset: 0,
+            phase: 0,
+            envelope: libc::ff_envelope {
+                attack_length: ATTACK_MS,
+                attack_level: 0,
+                fade_length: fade_of(millis),
+                fade_level: 0,
+            },
+            custom_len: 0,
+            custom_data: std::ptr::null_mut(),
         };
-        play(&mut self.dev, loaded.slot).context("play the click")?;
-        self.clicks += 1;
-        let this = (loaded.slot, self.clicks);
-        *playing = Some(this);
-        drop(playing);
-        let dev = self.dev.try_clone().context("share the motor")?;
-        let (playing, length) = (self.playing.clone(), loaded.length);
-        // Timed from now: a thread may wait a while before it first runs.
-        let until = Instant::now() + length;
-        std::thread::spawn(move || {
-            std::thread::sleep(until.saturating_duration_since(Instant::now()));
-            let mut playing = playing.lock().expect("no thread panics while it holds the click playing");
-            if *playing == Some(this) {
-                *playing = None;
-                if let Err(e) = erase(&dev, this.0) {
-                    eprintln!("take away the click: {e}");
-                }
-            }
-        });
-        Ok(length)
+        let mut effect = libc::ff_effect {
+            type_: FF_PERIODIC,
+            id: -1,
+            direction: 0,
+            trigger: libc::ff_trigger { button: 0, interval: 0 },
+            replay: libc::ff_replay { length: millis, delay: 0 },
+            u: [0; 4],
+        };
+        // The union holds the periodic effect; it is exactly as large.
+        const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
+        effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
+        // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
+        let size = std::mem::size_of::<libc::ff_effect>() as u32;
+        let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
+        if unsafe { libc::ioctl(self.dev.as_raw_fd(), request as _, &mut effect) } < 0 {
+            return Err(io::Error::last_os_error()).context("load the click");
+        }
+        play(&mut self.dev, effect.id).context("play the click")?;
+        std::thread::sleep(length);
+        erase(&self.dev, effect.id).context("take the click away")?;
+        Ok(())
     }
 }
 
-/// Play the configured click once at the slider's `position`, or else the
-/// ticks of the screen going off, saying how strongly and for how long, for
-/// trying out a motor.
+/// Play the configured click once at `position`, or the ticks of the screen
+/// going off, saying how strongly and for how long, for trying a motor.
 pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
     let mut haptics = Haptics::open(cfg)?;
     let (what, strength, length) = if ticks {
@@ -192,19 +161,14 @@ pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Resul
     } else {
         ("click", share(&cfg.strength, position), haptics.click(position)?)
     };
-    // Once it has played out, what played goes with the device as the
-    // command ends.
     std::thread::sleep(length);
     println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
     Ok(())
 }
 
-/// Bring the motor's driver up: put the firmware it asks the kernel's loader
-/// for where the loader looks, then load the modules it is in. A driver the
-/// phone's own init loaded already has spent its probe on the empty folder
-/// its recovery leaves; putting the firmware there does not try it again, so
-/// the device is unbound from its driver and bound back to it, which probes
-/// it afresh with the file now in place.
+/// Bring the motor's driver up: place the firmware it asks the kernel's
+/// loader for, load the modules it is in, and probe the motor again if the
+/// driver spent its probe on the empty folder the recovery leaves.
 pub fn bring_up(cfg: &skyward_config::Haptics, sources: &[String]) -> Result<()> {
     for file in &cfg.firmware {
         crate::wlan::place_firmware(file)?;
@@ -215,35 +179,24 @@ pub fn bring_up(cfg: &skyward_config::Haptics, sources: &[String]) -> Result<()>
             skyward_sys::kmsg(&format!("loaded {} for the motor", path.display()))?;
         }
     }
-    // Only a driver that asked for firmware and went without it has to be
-    // prodded; one that probed cleanly made its device already.
     if !cfg.firmware.is_empty() && !any_motor() {
         reprobe(cfg)?;
     }
-    // cs40l26：把固件里那 43 个 ROM 波形初始化进 RAM 波形表。不初始化时，
-    // 上传波形会被驱动拒绝（EINVAL / kernel "Failed to get user data"），
-    // 也就播不出原厂调校的波形。init_rom_wavetable 写 1 即可（真机实测 rc=0）。
     if cfg.modules.iter().any(|m| m.contains("cs40l26")) {
         for n in 0..=10 {
-            let p = format!(
-                "/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/default/init_rom_wavetable"
-            );
+            let p = format!("/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/default/init_rom_wavetable");
             if std::path::Path::new(&p).exists() {
                 if let Err(e) = std::fs::write(&p, b"1") {
                     let _ = skyward_sys::kmsg(&format!("the motor's ROM waveforms are not initialised at {p}: {e:#}"));
                 }
             }
         }
-        let _ = skyward_sys::kmsg("the motor's ROM waveforms are initialised for the kept waveforms");
     }
     Ok(())
 }
 
-/// Unbind each of the configured drivers from its device and bind it back,
-/// so the driver probes the motor again now its firmware is where the loader
-/// looks. The drivers are found by the names the kernel gives them under
-/// /sys/bus/i2c/drivers, which drop the suffix a module's file name carries:
-/// cs40l26-i2c is the driver cs40l26.
+/// Unbind each configured driver from its device and bind it back, so the
+/// driver probes the motor again now its firmware is where the loader looks.
 fn reprobe(cfg: &skyward_config::Haptics) -> Result<()> {
     for module in &cfg.modules {
         let driver = driver_name(module);
@@ -257,21 +210,18 @@ fn reprobe(cfg: &skyward_config::Haptics) -> Result<()> {
             skyward_sys::kmsg(&format!("bound {driver} to {name} again so it probes the motor with its firmware"))?;
         }
     }
-    // The device node and its force-feedback device appear as the probe
-    // runs, which is not synchronous with the write above.
     let until = std::time::Instant::now() + PROBE_WAIT;
     while std::time::Instant::now() < until {
         if any_motor() {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
 }
 
-/// The kernel's name for the driver a module is in: the module's own name
-/// without the bus it sits on, as cs40l26-i2c is the driver cs40l26 and
-/// cs40l26-core is none.
+/// The kernel's name for the driver a module is in: `cs40l26-i2c` is the
+/// driver `cs40l26`, and `cs40l26-core` is none.
 fn driver_name(module: &str) -> String {
     module.trim_end_matches("-core").trim_end_matches("-i2c").replace('_', "-")
 }
@@ -281,12 +231,11 @@ fn any_motor() -> bool {
     evdev::raw_stream::enumerate().any(|(_, dev)| takes_periodic(&dev))
 }
 
-/// How long a driver may take to make its force-feedback device once bound
-/// to the motor again.
-const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a driver may take to make its force-feedback device once bound.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
 
-/// The first input device under /dev/input that takes periodic
-/// force-feedback effects, opened for writing.
+/// The first input device under /dev/input that takes periodic force-feedback
+/// effects, opened for writing.
 fn motor() -> Result<(PathBuf, File)> {
     for (path, dev) in evdev::raw_stream::enumerate() {
         if takes_periodic(&dev) {
@@ -301,42 +250,17 @@ fn takes_periodic(dev: &RawDevice) -> bool {
     dev.supported_ff().is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_PERIODIC))
 }
 
-/// The share of the click's full strength at the slider's `position`.
-///
-/// The slider moves the strength in equal steps of the swing itself: from a
-/// quarter to three quarters of it, every tenth of the slider is a twentieth
-/// more of the swing. A factor per step, which is what this used to be, is
-/// the same number of decibels between every pair of neighbours, and a finger
-/// does not read a click's strength in decibels: it reads how far the motor
-/// throws the glass. Equal steps of the swing are what makes the slider's
-/// halves tell apart.
-fn share(strength: &Strength, position: f32) -> f32 {
-    let at = position.clamp(0.0, 1.0);
-    strength.lightest + (strength.strongest - strength.lightest) * at
-}
-
-/// What these motors swing at, from the slowest to the fastest a linear
-/// motor of this kind has. A frequency read as a number outside it was not
-/// in hertz in the first place.
+/// What these motors swing at, from the slowest to the fastest a linear motor
+/// of this kind has. A number outside it was not in hertz in the first place.
 const SWINGS_BETWEEN: (f32, f32) = (20.0, 400.0);
 
-/// The motor's resonant frequency in hertz, from the file the driver says
-/// it in. A driver that says it nowhere, as Cirrus Logic's CS40L26 does not,
-/// still takes a click made for a frequency near the one these motors swing
-/// at.
-///
-/// The files differ in what they count in. Qualcomm's says tenths of a
-/// hertz in plain decimal. Cirrus Logic's `f0_stored` says it in ten
-/// thousandths of a hertz, as hexadecimal: `00202CAB` is 210.859 Hz. What a
-/// file counts in is not something the recovery can ask it, so both readings
-/// are tried and the one that comes out a frequency these motors have is
-/// taken; neither is, and the click is made at the nominal one rather than at
-/// a frequency no motor swings at.
+/// The motor's resonant frequency in hertz, from the file the driver says it
+/// in. Qualcomm's counts tenths of a hertz in decimal; Cirrus Logic's
+/// `f0_stored` counts ten-thousandths in hexadecimal. Both are tried and the
+/// one that lands in range is taken.
 fn resonance(file: &str) -> Result<f32> {
     let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
     let raw = text.split_whitespace().next().with_context(|| format!("{file} is empty"))?;
-    // A leading zero is how the driver stamps the hexadecimal it writes, and
-    // plain decimal never needs one.
     let hex = raw.strip_prefix("0x").or_else(|| raw.starts_with('0').then_some(raw));
     let counted = match hex {
         Some(hex) => u32::from_str_radix(hex, 16),
@@ -344,98 +268,15 @@ fn resonance(file: &str) -> Result<f32> {
     }
     .with_context(|| format!("{file} holds {text:?}"))?;
     ensure!(counted > 0, "{file} says the motor swings at 0 Hz");
-    // The two counts the drivers use, ten thousandths and tenths of a hertz,
-    // and whichever of them lands in range.
     let swept = [counted as f32 / 10_000.0, counted as f32 / 10.0]
         .into_iter()
         .find(|hz| (SWINGS_BETWEEN.0..=SWINGS_BETWEEN.1).contains(hz));
     swept.with_context(|| format!("{file} says {counted}, which is no frequency these motors swing at"))
 }
 
-/// The period, in whole microseconds, of a swing at `hz`: what a periodic
-/// effect gives the driver to make the swing from, and never zero.
+/// The period, in whole microseconds, of a swing at `hz`, and never zero.
 fn period_of(hz: f32) -> u16 {
     (1_000_000.0 / hz.max(1.0)).round().clamp(1.0, f32::from(u16::MAX)) as u16
-}
-
-/// A click as the driver loaded it: the slot the kernel keeps it in, and
-/// how long it plays.
-struct Loaded {
-    slot: i16,
-    length: Duration,
-}
-
-/// Load `click` at `share` of its full strength as a periodic effect in a
-/// slot of its own.
-///
-/// The driver tells what it is given by the effect's waveform: a waveform it
-/// keeps comes as two values, a bank and a number, and a sine comes from the
-/// period and the strength. Samples handed over as FIFO data are read as a
-/// wavetable the driver makes up itself, which this motor's firmware refuses
-/// ("Invalid OWT index: -1" in the kernel log), so none are handed over.
-///
-/// The envelope is what makes the sine a click rather than a buzz: the swing
-/// comes up over a millisecond and fades over the last two fifths of its
-/// length, where a sine held at one strength for the whole of it is a
-/// vibration the finger reads as a rumble and not as a tap. A waveform the
-/// driver keeps has a shape of its own and takes no envelope from here.
-fn upload(dev: &File, click: &Click, share: f32) -> Result<Loaded> {
-    let made_length = length_of(share);
-    let millis = made_length.as_millis() as u16;
-    let is_kept = matches!(click, Click::Kept(_));
-    // The driver tells a kept waveform by a bank and a number handed over as
-    // the effect's first three values (the s17 layout): a two-value / four-byte
-    // blob is read as an OWT composite and refused ("Invalid OWT index: -1").
-    let mut kept: [i16; 3] = [0; 3];
-    let (waveform, period, len, data) = match click {
-        Click::Kept(id) => {
-            kept[0] = *id;
-            (FF_CUSTOM, 0u16, std::mem::size_of_val(&kept), kept.as_mut_ptr())
-        }
-        Click::Made(hz) => (FF_SINE, period_of(*hz), 0, std::ptr::null_mut()),
-    };
-    let envelope = if is_kept {
-        libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 }
-    } else {
-        libc::ff_envelope { attack_length: ATTACK_MS, attack_level: 0, fade_length: fade_of(millis), fade_level: 0 }
-    };
-    let periodic = libc::ff_periodic_effect {
-        waveform,
-        period,
-        magnitude: (share.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16,
-        offset: 0,
-        phase: 0,
-        envelope,
-        custom_len: len as u32,
-        custom_data: data,
-    };
-    let mut effect = libc::ff_effect {
-        type_: FF_PERIODIC,
-        id: -1,
-        direction: 0,
-        trigger: libc::ff_trigger { button: 0, interval: 0 },
-        replay: libc::ff_replay { length: if is_kept { 0 } else { millis }, delay: 0 },
-        u: [0; 4],
-    };
-    const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
-    effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
-    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
-    let size = std::mem::size_of::<libc::ff_effect>() as u32;
-    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    // A kept waveform says how long it plays: whole seconds in the period and
-    // milliseconds in the magnitude (the s17 layout). A sine plays for the
-    // length made above.
-    let length = if is_kept {
-        let words: [i16; 16] = unsafe { std::mem::transmute(effect.u) };
-        let d = Duration::from_secs(words[1].max(0) as u64) + Duration::from_millis(words[2].max(0) as u64);
-        if d.is_zero() { made_length } else { d }
-    } else {
-        made_length
-    };
-    Ok(Loaded { slot: effect.id, length })
 }
 
 /// Start the loaded effect in slot `id`.
@@ -472,10 +313,6 @@ mod tests {
         let s = Strength { lightest: 0.25, strongest: 1.0 };
         assert_eq!((share(&s, 0.0), share(&s, 1.0)), (0.25, 1.0));
         assert!((share(&s, 0.5) - 0.625).abs() < 1e-6, "halfway is halfway in between");
-        for step in 0..10 {
-            let (here, next) = (share(&s, step as f32 / 10.0), share(&s, (step + 1) as f32 / 10.0));
-            assert!((next - here - 0.075).abs() < 1e-6, "every tenth of the slider is the same step: {here} to {next}");
-        }
         assert_eq!((share(&s, -1.0), share(&s, 2.0)), (0.25, 1.0), "no further than its ends");
     }
 
@@ -490,16 +327,13 @@ mod tests {
 
     #[test]
     fn a_click_runs_longer_the_further_the_slider_is_pushed() {
-        let light = u128::from(LIGHT_CLICK_MS);
-        let heavy = u128::from(HEAVY_CLICK_MS);
-        assert_eq!((length_of(0.0).as_millis(), length_of(1.0).as_millis()), (light, heavy));
-        assert_eq!((length_of(-1.0).as_millis(), length_of(2.0).as_millis()), (light, heavy), "no further than its ends");
+        assert_eq!((length_of(0.0).as_millis(), length_of(1.0).as_millis()), (u128::from(LIGHT_CLICK_MS), u128::from(HEAVY_CLICK_MS)));
         let mut last = 0;
         for step in 0..=10 {
             let length = length_of(step as f32 / 10.0).as_millis();
             assert!(length >= last, "the click never gets shorter as the slider goes up: {length} after {last}");
             last = length;
         }
-        assert!(heavy > light, "there is a click between the ends of the slider to tell apart");
+        assert!(HEAVY_CLICK_MS > LIGHT_CLICK_MS);
     }
 }

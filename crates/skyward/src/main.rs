@@ -24,7 +24,6 @@ mod listing;
 #[cfg(target_os = "android")]
 mod haptics;
 #[cfg(target_os = "android")]
-mod vibrator;
 #[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
@@ -673,100 +672,6 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         Ok(0) => {}
         Ok(copied) => skyward_sys::kmsg(&format!("{copied} libraries of the installed system are in place for its services"))?,
         Err(e) => skyward_sys::kmsg(&format!("the installed system's libraries are not in place: {e:#}"))?,
-    }
-    // The phone's own vibrator HAL reads its configuration from properties
-    // (ro.odm.mm.vibrator.* and the sys.haptic.* effect table) that the
-    // installed system carries in /odm/etc/build.prop, which the recovery's
-    // property service has not loaded. Set them before its service starts,
-    // so a click is the tuned waveform rather than a bare sine. Errors are
-    // left alone (a read-only property init already set the same stays).
-    if cfg.haptics.is_some() {
-        for file in ["/odm/etc/build.prop", "/vendor/etc/build.prop"] {
-            if let Ok(text) = std::fs::read_to_string(file) {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    let Some((key, value)) = line.split_once('=') else {
-                        continue;
-                    };
-                    let key = key.trim();
-                    if key.starts_with("sys.haptic.")
-                        || key.starts_with("ro.odm.mm.vibrator.")
-                        || key.starts_with("ro.vendor.audio.A2H.")
-                        || key == "persist.vendor.audio.vibrator.miui_sys_path"
-                    {
-                        let _ = skyward_sys::set_prop(key, value.trim());
-                    }
-                }
-            }
-        }
-        let _ = skyward_sys::set_prop("vendor.haptic.calibrate.done", "1");
-        let _ = std::fs::create_dir_all("/mnt/vendor/persist/haptics");
-        // 照原厂 /odm/etc/init/vendor.xiaomi.hardware.vibratorfeature.service.rc 的
-        // late-fs 段：把 cs40l26 的每个 inputN/calibration 校准节点交给 system 且 0666，
-        // 原厂 HAL 才读得到 LRA 校准（f0/q/redc）。skyward 不执行这些 .rc，得自己补。
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for n in 0..=10 {
-                for f in ["redc_stored", "f0_stored", "q_stored"] {
-                    let path = std::path::PathBuf::from(format!(
-                        "/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/calibration/{f}"
-                    ));
-                    if path.exists() {
-                        let _ = std::os::unix::fs::chown(&path, Some(1000), Some(1000));
-                        if let Ok(md) = std::fs::metadata(&path) {
-                            let mut perm = md.permissions();
-                            perm.set_mode(0o666);
-                            let _ = std::fs::set_permissions(&path, perm);
-                        }
-                    }
-                }
-            }
-            for path in [
-                "/sys/class/qcom-haptics/lra_calibration",
-                "/sys/class/qcom-haptics/lra_impedance",
-                "/sys/class/qcom-haptics/lra_frequency_hz",
-                "/dev/qcom_haptic",
-            ] {
-                if let Ok(md) = std::fs::metadata(path) {
-                    let mut perm = md.permissions();
-                    perm.set_mode(0o666);
-                    let _ = std::fs::set_permissions(path, perm);
-                }
-            }
-            let _ = std::os::unix::fs::chown("/mnt/vendor/persist/haptics", Some(1000), Some(1000));
-            // 诊断(A)：把原厂 HAL 用 sh 包起来，把它自己的 stdout/stderr 及退出码
-            // 写到 /mnt/vendor/persist/vib.err，好在它不注册 servicemanager 时看清原因。
-            {
-                let libs = libraries.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
-                let script = r#"#!/vendor/bin/sh
-export PATH=/system/bin:/vendor/bin:/odm/bin
-{
-  echo "== vib launch =="
-  echo "libs=__LIBS__"
-  id
-  for p in ro.odm.mm.vibrator.sys_path ro.odm.mm.vibrator.device_type ro.odm.mm.vibrator.cirrus ro.odm.mm.vibrator.lowPowerMode ro.odm.mm.vibrator.resonant_frequency ro.odm.mm.vibrator.slide_effect_protect_time ro.vendor.mm.vibrator.sys_path; do echo "$p=$(getprop $p)"; done
-  ls -l /dev/qcom_haptic 2>&1
-} >>/mnt/vendor/persist/vib.err 2>&1
-/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service >>/mnt/vendor/persist/vib.err 2>&1
-echo "exit=$?" >>/mnt/vendor/persist/vib.err
-"#.replace("__LIBS__", &libs);
-                let launch = "/mnt/vendor/persist/vib-launch.sh";
-                let _ = std::fs::write(launch, script.as_bytes());
-                if let Ok(md) = std::fs::metadata(launch) {
-                    let mut perm = md.permissions();
-                    perm.set_mode(0o755);
-                    let _ = std::fs::set_permissions(launch, perm);
-                }
-            }
-            let started = cfg.services.iter().any(|s| s.path.contains("vib-launch") || s.path.contains("vibratorfeature"));
-            let _ = skyward_sys::kmsg(&format!(
-                "the vibrator HAL is {} in this start's services; its calibration nodes are opened",
-                if started { "listed" } else { "NOT" }
-            ));
-        }
     }
     services::start(&services, libraries.as_deref())?;
     let steps = found.context("make out from the phone's partitions how its keys are used")?;

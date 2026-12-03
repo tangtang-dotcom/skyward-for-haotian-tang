@@ -5,7 +5,6 @@ use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::fetch;
 use crate::haptics::Haptics;
-use crate::vibrator::Vibrator;
 use crate::relabel;
 use crate::root;
 use crate::input::{monotonic_ms, Event, Inputs};
@@ -1317,12 +1316,7 @@ struct Pages<'a> {
     touch_known: bool,
     /// adbd and fastbootd ask over it to go over to fastboot and back.
     control: Option<Control>,
-    haptics: Option<Haptics>,
-    /// The phone's own vibrator service, which plays the tuned waveforms;
-    /// the motor's own click below is the fallback while it is not up.
-    #[allow(dead_code)]
-    vibrator: Option<Vibrator>,
-    backlight: Backlight,
+    haptics: Option<Haptics>,    backlight: Backlight,
     keeper: Keeper,
     shown_clock: String,
     /// The page shown first, until it has been told it shows.
@@ -1497,7 +1491,6 @@ impl<'a> Pages<'a> {
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
-        let vibrator = Vibrator::open().ok();
         let backlight = Backlight::open()?;
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
@@ -1647,7 +1640,6 @@ impl<'a> Pages<'a> {
             touch_known: false,
             control,
             haptics,
-            vibrator,
             backlight,
             keeper,
             shown_clock: String::new(),
@@ -1961,33 +1953,16 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
-    /// One click of the motor: the phone's own vibrator service where it is
-    /// up (the system's tuned waveform), else the motor's own click at the
-    /// strength the settings say.
+    /// One click of the motor at the strength the settings say.
     fn click(&mut self) -> Result<()> {
-        // 先走系统的 vibrator HAL（AAC 调校波形 + EffectStrength，就是系统打字/手势那套）；
-        // 滑块 -> 强度档：<0.2 轻、<0.66 中、否则强。HAL 没起来才退回内核 FF。
-        let s = self.app.state.vibration;
-        let strength = if s >= 0.66 { 2 } else if s >= 0.2 { 1 } else { 0 };
-        if let Some(v) = &self.vibrator {
-            if v.click(strength).is_ok() {
-                return Ok(());
-            }
-        }
         if let Some(h) = &mut self.haptics {
-            h.click(s)?;
+            h.click(self.app.state.vibration)?;
         }
         Ok(())
     }
 
-    /// The motor's ticks of the screen going off: the system's own where the
-    /// vibrator service is up, else the motor's force-feedback ticks.
+    /// The two ticks of the screen going off.
     fn ticks(&mut self) -> Result<()> {
-        if let Some(v) = &self.vibrator {
-            if v.tick(1).is_ok() {
-                return Ok(());
-            }
-        }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;
         }
