@@ -32,8 +32,8 @@ const NOMINAL_HZ: f32 = 172.4;
 
 /// How long a click runs at the lightest and at the heaviest. At a couple of
 /// hundred hertz that is a handful of swings: a click, not a buzz.
-const LIGHT_CLICK_MS: u16 = 35;
-const HEAVY_CLICK_MS: u16 = 60;
+const LIGHT_CLICK_MS: u16 = 12;
+const HEAVY_CLICK_MS: u16 = 20;
 
 /// How long the swing takes to come up. A swing that starts at full strength
 /// cracks; one that comes up over a millisecond is the tick of a motor.
@@ -41,7 +41,7 @@ const ATTACK_MS: u16 = 1;
 
 /// How long a click of `length` takes to fade out: two fifths of it.
 fn fade_of(length: u16) -> u16 {
-    u16::max(2, length * 2 / 5)
+    u16::max(2, length / 2)
 }
 
 /// How long a click at `share` of the full strength is: the slider's position
