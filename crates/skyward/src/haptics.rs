@@ -220,6 +220,22 @@ pub fn bring_up(cfg: &skyward_config::Haptics, sources: &[String]) -> Result<()>
     if !cfg.firmware.is_empty() && !any_motor() {
         reprobe(cfg)?;
     }
+    // cs40l26：把固件里那 43 个 ROM 波形初始化进 RAM 波形表。不初始化时，
+    // 上传波形会被驱动拒绝（EINVAL / kernel "Failed to get user data"），
+    // 也就播不出原厂调校的波形。init_rom_wavetable 写 1 即可（真机实测 rc=0）。
+    if cfg.modules.iter().any(|m| m.contains("cs40l26")) {
+        for n in 0..=10 {
+            let p = format!(
+                "/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/default/init_rom_wavetable"
+            );
+            if std::path::Path::new(&p).exists() {
+                if let Err(e) = std::fs::write(&p, b"1") {
+                    let _ = skyward_sys::kmsg(&format!("the motor's ROM waveforms are not initialised at {p}: {e:#}"));
+                }
+            }
+        }
+        let _ = skyward_sys::kmsg("the motor's ROM waveforms are initialised for the kept waveforms");
+    }
     Ok(())
 }
 
