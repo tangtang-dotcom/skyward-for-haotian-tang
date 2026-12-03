@@ -817,7 +817,7 @@ mod tests {
         let haptics = cfg.haptics.expect("haotian has a motor");
         // The CS40L26 says its frequency nowhere, so the click is made at the
         // nominal one rather than played from a waveform kept by the driver.
-        assert_eq!((haptics.click, haptics.resonance.as_deref()), (Some(0), Some("/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored")));
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (None, Some("/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored")));
         assert_eq!(haptics.strength, Strength { lightest: 0.1, strongest: 1.0 });
     }
 
@@ -964,7 +964,7 @@ mod tests {
         let haptics = cfg.haptics.expect("haotian has a motor");
         assert_eq!(
             (haptics.click, haptics.resonance.as_deref()),
-            (Some(0), Some("/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"))
+            (None, Some("/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"))
         );
         assert_eq!(haptics.strength, Strength { lightest: 0.1, strongest: 1.0 }, "the owner found both ends too weak at three quarters, so the slider reaches the top");
         assert_eq!(haptics.modules, ["cs40l26-core", "cs40l26-i2c"]);
