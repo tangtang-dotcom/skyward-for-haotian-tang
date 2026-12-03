@@ -121,6 +121,9 @@ impl Vibrator {
         })();
         match &outcome {
             Ok(()) => {
+                // 播完一小会儿再 off()，把 HAL 的“正在播放”状态清掉；否则它以为
+                // 上一发还没结束，后面侧滑(tick)/连续点就会被 skip effect 跳过 → 消失。
+                off_later();
                 if !self.said_ok.swap(true, Ordering::Relaxed) {
                     self.note("perform ok (the stock HAL plays the click)");
                 }
@@ -143,4 +146,23 @@ impl Vibrator {
     pub fn tick(&self, strength: i32) -> Result<()> {
         self.perform(EFFECT_TICK, strength)
     }
+}
+
+/// After the effect has had time to play, ask the HAL to stop, so its
+/// `DynamicEffectThread` no longer thinks an effect is still playing (which
+/// makes it skip the next click — the reason vibration "disappears" after a
+/// swipe-back tick or a run of clicks). A fresh binder in its own thread, so
+/// the UI never waits.
+fn off_later() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        let Ok(binder) = Binder::open() else { return };
+        for name in [NAME, ALSO] {
+            if let Ok(Some(handle)) = service::find(&binder, name) {
+                let parcel = Parcel::call(INTERFACE);
+                let _ = handle.transact(OFF, &parcel);
+                break;
+            }
+        }
+    });
 }
