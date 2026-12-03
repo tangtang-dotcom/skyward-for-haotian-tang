@@ -942,13 +942,11 @@ impl App {
             // While it slides in, that is its columns come in, and a
             // quarter of the screen more each frame, so it is drawn across
             // early in the slide; all of it once a row of it is held.
-            let wide = match (slide, &self.turn) {
-                (Some((at, _, _)), Some(turn)) if !turn.back && self.row_press.is_none() && self.state.wallpaper_paper.is_none() => {
-                    (self.w - at.clamp(0, self.w as i32) as u32).max(self.cols + self.w / 4)
-                }
-                _ => self.w,
-            };
-            self.draw_cols(f, info, wide);
+            // 整宽绘制：滑动时不再只画“已进来那几列”。按列渐画会在没画到的
+            // 列留透明，叠到上一页时露出旧像素 → 花屏/竖条纹。整宽绘制的一点
+            // 性能换没有残影，值得。
+            let _ = slide;
+            self.draw_cols(f, info, self.w);
             self.draw_rows(f, info, offset, offset + self.h as f32);
         }
         // The row a finger holds, drawn once more as held down when it
