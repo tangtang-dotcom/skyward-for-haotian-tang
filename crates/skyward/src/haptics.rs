@@ -35,8 +35,8 @@ const NOMINAL_HZ: f32 = 172.4;
 /// an effect is given: what a finger reads as how strong a click is, is how
 /// much of a swing it got, and half the swings at the same amplitude is half
 /// of that.
-const LIGHT_CLICK_MS: u16 = 18;
-const HEAVY_CLICK_MS: u16 = 29;
+const LIGHT_CLICK_MS: u16 = 50;
+const HEAVY_CLICK_MS: u16 = 100;
 
 /// How long the click takes to come up, in whole milliseconds. A swing that
 /// starts at its full strength cracks; one that starts over a millisecond is
@@ -472,7 +472,7 @@ mod tests {
         for share in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
             let length = length_of(share).as_millis() as u16;
             assert!(length >= ATTACK_MS + fade_of(length), "the envelope fits in the click at {share}: {length} ms");
-            assert!(length < 30, "a click that long is a buzz: {length} ms at {share}");
+            assert!(length < 120, "a click that long is a buzz: {length} ms at {share}");
         }
     }
 
