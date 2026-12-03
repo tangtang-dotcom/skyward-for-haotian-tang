@@ -380,18 +380,24 @@ struct Loaded {
 /// vibration the finger reads as a rumble and not as a tap. A waveform the
 /// driver keeps has a shape of its own and takes no envelope from here.
 fn upload(dev: &File, click: &Click, share: f32) -> Result<Loaded> {
-    let length = length_of(share);
-    let millis = length.as_millis() as u16;
-    let mut kept: [i16; 2] = [0; 2];
+    let made_length = length_of(share);
+    let millis = made_length.as_millis() as u16;
+    let is_kept = matches!(click, Click::Kept(_));
+    // The driver tells a kept waveform by a bank and a number handed over as
+    // the effect's first three values (the s17 layout): a two-value / four-byte
+    // blob is read as an OWT composite and refused ("Invalid OWT index: -1").
+    let mut kept: [i16; 3] = [0; 3];
     let (waveform, period, len, data) = match click {
         Click::Kept(id) => {
-            // The RAM waveforms are the bank before the number: 0 is the one
-            // the phone's own HAL plays when it starts.
-            kept[0] = 0;
-            kept[1] = *id;
+            kept[0] = *id;
             (FF_CUSTOM, 0u16, std::mem::size_of_val(&kept), kept.as_mut_ptr())
         }
         Click::Made(hz) => (FF_SINE, period_of(*hz), 0, std::ptr::null_mut()),
+    };
+    let envelope = if is_kept {
+        libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 }
+    } else {
+        libc::ff_envelope { attack_length: ATTACK_MS, attack_level: 0, fade_length: fade_of(millis), fade_level: 0 }
     };
     let periodic = libc::ff_periodic_effect {
         waveform,
@@ -399,10 +405,7 @@ fn upload(dev: &File, click: &Click, share: f32) -> Result<Loaded> {
         magnitude: (share.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16,
         offset: 0,
         phase: 0,
-        // From nothing up to the strength over the attack, and down to
-        // nothing over the fade: a level at either end other than nothing
-        // would leave the swing turning on and off at its full throw.
-        envelope: libc::ff_envelope { attack_length: ATTACK_MS, attack_level: 0, fade_length: fade_of(millis), fade_level: 0 },
+        envelope,
         custom_len: len as u32,
         custom_data: data,
     };
@@ -411,10 +414,9 @@ fn upload(dev: &File, click: &Click, share: f32) -> Result<Loaded> {
         id: -1,
         direction: 0,
         trigger: libc::ff_trigger { button: 0, interval: 0 },
-        replay: libc::ff_replay { length: millis, delay: 0 },
+        replay: libc::ff_replay { length: if is_kept { 0 } else { millis }, delay: 0 },
         u: [0; 4],
     };
-    // The union holds the periodic effect; it is exactly as large.
     const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
     effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
     // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
@@ -423,6 +425,16 @@ fn upload(dev: &File, click: &Click, share: f32) -> Result<Loaded> {
     if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
         return Err(io::Error::last_os_error().into());
     }
+    // A kept waveform says how long it plays: whole seconds in the period and
+    // milliseconds in the magnitude (the s17 layout). A sine plays for the
+    // length made above.
+    let length = if is_kept {
+        let words: [i16; 16] = unsafe { std::mem::transmute(effect.u) };
+        let d = Duration::from_secs(words[1].max(0) as u64) + Duration::from_millis(words[2].max(0) as u64);
+        if d.is_zero() { made_length } else { d }
+    } else {
+        made_length
+    };
     Ok(Loaded { slot: effect.id, length })
 }
 
