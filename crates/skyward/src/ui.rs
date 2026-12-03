@@ -3242,14 +3242,14 @@ impl Pages<'_> {
                 }
                 Incoming::Input(Event::Touch(t, at)) => {
                     let mut fx = self.app.touch(t, &self.fonts, at);
-                    // 触摸震动：抬手（点按/结束滑动）都补一下马达；Move 不震，避免拖动时连震。
-                    // 返回手势自身已带 Haptic，这里 any() 去重，不会震两下。
-                    let pressed = matches!(t, skyward_ui::app::Touch::Down(..));
-                    if self.app.state.vibrate
-                        && (pressed || !fx.is_empty())
-                        && !fx.iter().any(|e| matches!(e, Effect::Haptic))
-                    {
+                    // 一次手势只震一下：手指按下(Down)时补一个 Haptic；其它触摸事件把页面
+                    // 自己发的 Haptic（如返回手势在 Up 上发的）去掉，避免同一次触摸震 2~3 下、不干脆。
+                    let down = matches!(t, skyward_ui::app::Touch::Down(..));
+                    if self.app.state.vibrate && down && !fx.iter().any(|e| matches!(e, Effect::Haptic)) {
                         fx.insert(0, Effect::Haptic);
+                    }
+                    if !down {
+                        fx.retain(|e| !matches!(e, Effect::Haptic));
                     }
                     fx
                 }
