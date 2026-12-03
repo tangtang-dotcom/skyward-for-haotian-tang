@@ -33,8 +33,8 @@ const NOMINAL_HZ: f32 = 172.4;
 
 /// How long a click runs at the lightest and at the heaviest. At a couple of
 /// hundred hertz that is a handful of swings: a click, not a buzz.
-const LIGHT_CLICK_MS: u16 = 12;
-const HEAVY_CLICK_MS: u16 = 20;
+const LIGHT_CLICK_MS: u16 = 8;
+const HEAVY_CLICK_MS: u16 = 30;
 
 /// How long the swing takes to come up. A swing that starts at full strength
 /// cracks; one that comes up over a millisecond is the tick of a motor.
@@ -95,8 +95,10 @@ impl Haptics {
     /// One click at the strength the slider's `position` gives. Returns how
     /// long it played.
     pub fn click(&mut self, position: f32) -> Result<Duration> {
+        // 这颗 cs40l26 的 FF 不理会 periodic.magnitude，只按 replay 时长驱动，
+        // 所以滑块必须落到「时长」上才能真正改变力度：低=8ms(轻) 高=30ms(重)。
+        let length = length_of(position);
         let sh = share(&self.strength, position);
-        let length = length_of(sh);
         self.play_sine(length, sh)?;
         Ok(length)
     }
