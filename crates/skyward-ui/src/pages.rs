@@ -2209,7 +2209,18 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(["开启息屏显示", "開啟息屏顯示", "Always-on display"])).trail(Trail::Switch(s.always_on)),
     ]);
     out.extend(hits(&aod.rows, &[Action::Toggle(Switch::AlwaysOn)]));
-    y = widgets::section(&mut c, t, f, aod.bottom, l.pick(texts::settings::GENERAL));
+    y = widgets::section(&mut c, t, f, aod.bottom, l.pick(["手势与触控", "手勢與觸控", "Gestures & touch"]));
+    let touch = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(["双击亮屏", "雙擊亮屏", "Double-tap to wake"])).trail(Trail::Switch(s.double_tap)),
+        Row::new(l.pick(["触控唤醒", "觸控喚醒", "Tap to wake"])).trail(Trail::Switch(s.panel_taps)),
+        Row::new(l.pick(["触控休眠", "觸控休眠", "Tap to sleep"])).trail(Trail::Switch(s.panel_dozes)),
+    ]);
+    out.extend(hits(&touch.rows, &[
+        Action::Toggle(Switch::DoubleTap),
+        Action::Toggle(Switch::PanelTaps),
+        Action::Toggle(Switch::PanelDozes),
+    ]));
+    y = widgets::section(&mut c, t, f, touch.bottom, l.pick(texts::settings::GENERAL));
     let general = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::LANGUAGE)).icon(BLUE, Icon::Globe).trail(Trail::Value(l.name())),
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),

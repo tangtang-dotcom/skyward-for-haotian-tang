@@ -43,6 +43,12 @@ pub enum Switch {
     Vibrate,
     /// 息屏显示（常亮 AOD）总开关。
     AlwaysOn,
+    /// 双击亮屏。
+    DoubleTap,
+    /// 触控唤醒（点屏幕亮）。
+    PanelTaps,
+    /// 触控休眠（点屏幕灭）。
+    PanelDozes,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
     /// Compress a backup.

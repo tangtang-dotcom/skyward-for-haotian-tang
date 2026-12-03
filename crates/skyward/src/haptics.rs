@@ -32,8 +32,8 @@ const NOMINAL_HZ: f32 = 172.4;
 
 /// How long a click runs at the lightest and at the heaviest. At a couple of
 /// hundred hertz that is a handful of swings: a click, not a buzz.
-const LIGHT_CLICK_MS: u16 = 30;
-const HEAVY_CLICK_MS: u16 = 45;
+const LIGHT_CLICK_MS: u16 = 35;
+const HEAVY_CLICK_MS: u16 = 60;
 
 /// How long the swing takes to come up. A swing that starts at full strength
 /// cracks; one that comes up over a millisecond is the tick of a motor.
