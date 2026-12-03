@@ -26,6 +26,7 @@ use std::time::Duration;
 const EV_FF: u16 = 0x15;
 const FF_PERIODIC: u16 = 0x51;
 const FF_SINE: u16 = 0x5a;
+const FF_SQUARE: u16 = 0x53;
 
 /// What these motors swing at when the driver says the frequency nowhere.
 const NOMINAL_HZ: f32 = 172.4;
@@ -56,7 +57,9 @@ fn length_of(share: f32) -> Duration {
 /// The share of the click's full strength at the slider's `position`.
 fn share(strength: &Strength, position: f32) -> f32 {
     let at = position.clamp(0.0, 1.0);
-    strength.lightest + (strength.strongest - strength.lightest) * at
+    let lightest = strength.lightest.max(1e-4);
+    // 指数(等比)映射：低档明显更弱、高档到满，滑块的变化比线性更可感。
+    lightest * (strength.strongest / lightest).powf(at)
 }
 
 /// How strongly the two ticks of the screen going off are played, whatever
@@ -112,9 +115,17 @@ impl Haptics {
     /// Load, play and take away one sine of `length` at `share` of full
     /// strength.
     fn play_sine(&mut self, length: Duration, share: f32) -> Result<()> {
+        // 方波驱动力更猛、更有“力度”；驱动不支持时退回正弦。
+        match self.play_wave(length, share, FF_SQUARE) {
+            Ok(()) => Ok(()),
+            Err(_) => self.play_wave(length, share, FF_SINE),
+        }
+    }
+
+    fn play_wave(&mut self, length: Duration, share: f32, waveform: u16) -> Result<()> {
         let millis = length.as_millis() as u16;
         let periodic = libc::ff_periodic_effect {
-            waveform: FF_SINE,
+            waveform,
             period: period_of(self.hz),
             magnitude: (share.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16,
             offset: 0,
@@ -312,7 +323,7 @@ mod tests {
     fn the_slider_moves_the_strength_in_equal_steps() {
         let s = Strength { lightest: 0.25, strongest: 1.0 };
         assert_eq!((share(&s, 0.0), share(&s, 1.0)), (0.25, 1.0));
-        assert!((share(&s, 0.5) - 0.625).abs() < 1e-6, "halfway is halfway in between");
+        assert!((share(&s, 0.5) - 0.5).abs() < 1e-6, "geometric halfway: sqrt(0.25)=0.5");
         assert_eq!((share(&s, -1.0), share(&s, 2.0)), (0.25, 1.0), "no further than its ends");
     }
 
