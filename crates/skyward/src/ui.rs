@@ -1976,11 +1976,32 @@ impl<'a> Pages<'a> {
                     return Ok(());
                 }
             }
+            self.motor_when_the_hal_is_out();
         }
         if let Some(h) = &mut self.haptics {
             h.click(self.app.state.vibration)?;
         }
         Ok(())
+    }
+
+    /// Open the motor's own force-feedback device when the phone's vibrator
+    /// HAL could not be kept running: the HAL is gone, so nothing else is
+    /// playing the motor, and a click is the driver's rather than nothing at
+    /// all. Hung on the first click the HAL could not take, so a run whose
+    /// HAL works never touches the device.
+    #[cfg(target_os = "android")]
+    fn motor_when_the_hal_is_out(&mut self) {
+        if self.haptics.is_some() || !haptics::hal_gave_up() {
+            return;
+        }
+        match self.cfg.haptics.as_ref().map(Haptics::open) {
+            Some(Ok(opened)) => self.haptics = Some(opened),
+            Some(Err(e)) => {
+                let _ = skyward_sys::kmsg(&format!("the motor is not opened: {e:#}"));
+                self.haptics = None;
+            }
+            None => {}
+        }
     }
 
     /// The two ticks of the screen going off.
@@ -1992,6 +2013,7 @@ impl<'a> Pages<'a> {
                     return Ok(());
                 }
             }
+            self.motor_when_the_hal_is_out();
         }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;

@@ -20,7 +20,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 // linux/input-event-codes.h
 const EV_FF: u16 = 0x15;
@@ -78,7 +79,6 @@ pub struct Haptics {
 impl Haptics {
     /// Open the force-feedback device and read the motor's frequency.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
-        ensure!(!hal_owns(cfg), "the phone's own vibrator HAL owns the motor");
         let (path, dev) = motor()?;
         let hz = match &cfg.resonance {
             Some(file) => resonance(file).unwrap_or_else(|e| {
@@ -244,39 +244,103 @@ const HAL_AGAIN: Duration = Duration::from_millis(20);
 /// them searched on this phone.
 const HAL_LIBRARIES: &str = "/odm/lib64:/vendor/lib64:/system/lib64";
 
+/// Whether the phone's own vibrator HAL has been asked to keep running and
+/// could not: it was started, ended at once, and kept ending, so the recovery
+/// stopped starting it again and plays the motor itself.
+static HAL_GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the motor is the recovery's to play because the phone's own HAL
+/// could not be kept running.
+pub fn hal_gave_up() -> bool {
+    HAL_GAVE_UP.load(Ordering::Relaxed)
+}
+
+/// Where the HAL's own words are kept: it writes why it would not start to
+/// its error stream, and that stream is what says what is missing.
+const HAL_WORDS: &str = "/tmp/vibrator-hal";
+
+/// How many times the HAL may end at once before another way of starting it
+/// is tried, and how soon an end counts as at once.
+const HAL_TRIES: u32 = 3;
+const HAL_ALIVE: Duration = Duration::from_secs(2);
+
+/// The ways of starting the HAL, in the order they are tried. init sets no
+/// library folder at all and lets the linker's own configuration pick the
+/// namespace the program's path belongs to; a `LD_LIBRARY_PATH` overrides
+/// that and makes every library come from one flat search, which on this
+/// phone loses the APEX folders (`libxml2` wants `libandroidicu`, which only
+/// lives under `/apex/com.android.i18n`). So init's way comes first, and the
+/// flat search is the fallback for a recovery whose linker configuration
+/// knows nothing of `/odm`.
+const HAL_WAYS: [Option<&str>; 2] = [None, Some(HAL_LIBRARIES)];
+
 /// Keep the phone's own vibrator HAL running for as long as the recovery
 /// runs: it is started as the recovery's other programs are, but without
 /// waiting for it, and one that has ended is started again at once rather
 /// than after the second a supervised program waits. The HAL holds the
 /// motor's playing state, so a gap with no HAL is a click skipped.
+///
+/// A HAL that cannot start at all — a library the recovery's own system does
+/// not carry, say — is tried each way above, and its error stream is put in
+/// the kernel's log; after that the recovery leaves the motor to the
+/// force-feedback device rather than spending the run restarting it.
 fn keep_hal(path: &str) {
     let path = path.to_string();
     let _ = std::thread::Builder::new().name("vibrator-hal".into()).spawn(move || {
-        loop {
-            let started = std::process::Command::new(&path)
-                .current_dir("/")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                // What init's service line sets for it: the libraries it
-                // loads are found the way the installed system finds them,
-                // and it is told where the motors' nodes are.
-                .env("LD_LIBRARY_PATH", HAL_LIBRARIES)
-                .env("RICHTAP_DEVICE_PATH", "/dev/qcom_haptic")
-                .env("ENV_RICHTAP_CONFIG_PATH", "/odm/etc/aac_richtap.config")
-                .spawn();
-            match started {
-                Ok(mut child) => {
-                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} started, pid {}", child.id()));
-                    let ended = child.wait();
-                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} ended: {ended:?}, starting it again"));
+        for (way, libraries) in HAL_WAYS.into_iter().enumerate() {
+            let mut ended_at_once = 0;
+            loop {
+                let words = format!("{HAL_WORDS}-{way}.err");
+                let err = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&words).ok();
+                let mut command = std::process::Command::new(&path);
+                command
+                    .current_dir("/")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(err.map_or_else(std::process::Stdio::null, std::process::Stdio::from))
+                    // What init's service line sets for it.
+                    .env("RICHTAP_DEVICE_PATH", "/dev/qcom_haptic")
+                    .env("ENV_RICHTAP_CONFIG_PATH", "/odm/etc/aac_richtap.config");
+                if let Some(libraries) = libraries {
+                    command.env("LD_LIBRARY_PATH", libraries);
                 }
-                Err(e) => {
-                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} is not started: {e:#}"));
+                let started_at = Instant::now();
+                match command.spawn() {
+                    Ok(mut child) => {
+                        let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} started, pid {} (way {way})", child.id()));
+                        let ended = child.wait();
+                        let lived = started_at.elapsed();
+                        if lived < HAL_ALIVE {
+                            ended_at_once += 1;
+                            if ended_at_once >= HAL_TRIES {
+                                let _ = skyward_sys::kmsg(&format!(
+                                    "vibrator HAL {path} ends at once every time (way {way}, {ended:?}); trying it another way"
+                                ));
+                                if let Ok(its) = std::fs::read_to_string(&words) {
+                                    for line in its.lines().take(20) {
+                                        let _ = skyward_sys::kmsg(&format!("vibrator HAL (way {way}): {line}"));
+                                    }
+                                }
+                                break;
+                            }
+                        } else {
+                            ended_at_once = 0;
+                        }
+                        let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} ended after {lived:?}: {ended:?}, starting it again"));
+                    }
+                    Err(e) => {
+                        let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} is not started (way {way}): {e:#}"));
+                        ended_at_once += 1;
+                        if ended_at_once >= HAL_TRIES {
+                            break;
+                        }
+                    }
                 }
+                std::thread::sleep(HAL_AGAIN);
             }
-            std::thread::sleep(HAL_AGAIN);
         }
+        let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} cannot be kept running; the recovery plays the motor itself"));
+        HAL_GAVE_UP.store(true, Ordering::Relaxed);
     });
 }
 
