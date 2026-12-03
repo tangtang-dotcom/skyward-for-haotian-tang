@@ -301,7 +301,6 @@ recovery = "657f3bed0afa0be2a9dbc07ed3d511c6acda4f82c2c5c99983b9c86d7d9358b7"
 # 用内核驱动自带的 RAM 波形（cs40l26.bin 载入的 43 个本机调校波形）做点击，比正弦更接近原厂手感；载入失败会自动退回正弦。
 modules = ["cs40l26-core", "cs40l26-i2c"]
 resonance = "/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"
-click = 0  # 用驱动保留的 RAM 波形 0（原厂调校波形），与 s17 fuxi/ishtar 一致
 firmware = [
     { name = "cs40l26.wmfw", path = "/odm/firmware/cs40l26.wmfw" },
     { name = "cs40l26.bin", path = "/odm/firmware/cs40l26.bin" },

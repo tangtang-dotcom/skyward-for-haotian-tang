@@ -255,6 +255,7 @@ impl App {
                 }
                 let on = match switch {
                     Switch::Vibrate => &mut self.state.vibrate,
+                    Switch::AlwaysOn => &mut self.state.always_on,
                     Switch::FileTransfer => &mut self.state.file_transfer,
                     Switch::Compress => &mut self.state.compress,
                     Switch::Verify => &mut self.state.verify,

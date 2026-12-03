@@ -2204,7 +2204,12 @@ pub fn settings(cx: &Ctx) -> Frame {
     if let Some(r) = vibration.below {
         out.push(Hit { rect: r, action: Action::Toggle(Switch::Vibrate) });
     }
-    y = widgets::section(&mut c, t, f, vibration.bottom, l.pick(texts::settings::GENERAL));
+    y = widgets::section(&mut c, t, f, vibration.bottom, l.pick(["息屏显示", "息屏顯示", "Always-on display"]));
+    let aod = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(["开启息屏显示", "開啟息屏顯示", "Always-on display"])).trail(Trail::Switch(s.always_on)),
+    ]);
+    out.extend(hits(&aod.rows, &[Action::Toggle(Switch::AlwaysOn)]));
+    y = widgets::section(&mut c, t, f, aod.bottom, l.pick(texts::settings::GENERAL));
     let general = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::LANGUAGE)).icon(BLUE, Icon::Globe).trail(Trail::Value(l.name())),
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),

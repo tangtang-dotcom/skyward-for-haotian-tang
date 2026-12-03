@@ -35,8 +35,8 @@ const NOMINAL_HZ: f32 = 172.4;
 /// an effect is given: what a finger reads as how strong a click is, is how
 /// much of a swing it got, and half the swings at the same amplitude is half
 /// of that.
-const LIGHT_CLICK_MS: u16 = 50;
-const HEAVY_CLICK_MS: u16 = 100;
+const LIGHT_CLICK_MS: u16 = 30;
+const HEAVY_CLICK_MS: u16 = 45;
 
 /// How long the click takes to come up, in whole milliseconds. A swing that
 /// starts at its full strength cracks; one that starts over a millisecond is

@@ -41,6 +41,8 @@ pub enum Slider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
     Vibrate,
+    /// 息屏显示（常亮 AOD）总开关。
+    AlwaysOn,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
     /// Compress a backup.

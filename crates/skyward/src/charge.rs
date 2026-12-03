@@ -89,9 +89,6 @@ pub fn reading() -> Option<ChargeNow> {
 fn present(volts: Option<u64>, protocol: Option<&str>, cell_amps: Option<i64>, cell_volts: Option<u64>) -> bool {
     let attached = read_u64(USB, "present");
     let online = read_i64(USB, "online");
-    if attached == Some(0) && online == Some(0) {
-        return false;
-    }
     if attached == Some(1) || online == Some(1) || volts.is_some() || protocol.is_some() {
         return true;
     }

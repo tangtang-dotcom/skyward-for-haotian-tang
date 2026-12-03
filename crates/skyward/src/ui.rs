@@ -3260,9 +3260,6 @@ impl Pages<'_> {
                     if self.app.state.vibrate && down && !fx.iter().any(|e| matches!(e, Effect::Haptic)) {
                         fx.insert(0, Effect::Haptic);
                     }
-                    if !down {
-                        fx.retain(|e| !matches!(e, Effect::Haptic));
-                    }
                     fx
                 }
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
