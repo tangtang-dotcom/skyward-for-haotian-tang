@@ -1965,10 +1965,17 @@ impl<'a> Pages<'a> {
     /// up (the system's tuned waveform), else the motor's own click at the
     /// strength the settings say.
     fn click(&mut self) -> Result<()> {
-        // 只用内核 FF（本机 RAM 波形/正弦）。HAL 会回 ok 却驱动不了电机
-        // （缺 OWT 波形 → "Failed to get user data"），所以不再走 HAL。
+        // 先走系统的 vibrator HAL（AAC 调校波形 + EffectStrength，就是系统打字/手势那套）；
+        // 滑块 -> 强度档：<0.2 轻、<0.66 中、否则强。HAL 没起来才退回内核 FF。
+        let s = self.app.state.vibration;
+        let strength = if s >= 0.66 { 2 } else if s >= 0.2 { 1 } else { 0 };
+        if let Some(v) = &self.vibrator {
+            if v.click(strength).is_ok() {
+                return Ok(());
+            }
+        }
         if let Some(h) = &mut self.haptics {
-            h.click(self.app.state.vibration)?;
+            h.click(s)?;
         }
         Ok(())
     }
@@ -1976,6 +1983,11 @@ impl<'a> Pages<'a> {
     /// The motor's ticks of the screen going off: the system's own where the
     /// vibrator service is up, else the motor's force-feedback ticks.
     fn ticks(&mut self) -> Result<()> {
+        if let Some(v) = &self.vibrator {
+            if v.tick(1).is_ok() {
+                return Ok(());
+            }
+        }
         if let Some(h) = &mut self.haptics {
             h.ticks()?;
         }

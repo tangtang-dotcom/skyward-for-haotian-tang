@@ -23,8 +23,8 @@ use skyward_binder::status;
 /// plain `default` instance is the standard IVibrator the framework plays
 /// clicks through; `vibratorfeature` is Xiaomi's extension of it.
 pub const INTERFACE: &str = "android.hardware.vibrator.IVibrator";
-pub const NAME: &str = "android.hardware.vibrator.IVibrator/default";
-const ALSO: &str = "android.hardware.vibrator.IVibrator/vibratorfeature";
+pub const NAME: &str = "android.hardware.vibrator.IVibrator/vibratorfeature";
+const ALSO: &str = "android.hardware.vibrator.IVibrator/default";
 
 // The interface's methods, numbered in the order it declares them:
 // getCapabilities, off, on, perform.
@@ -121,12 +121,12 @@ impl Vibrator {
     }
 
     /// One click of the motor, the system's tuned click.
-    pub fn click(&self) -> Result<()> {
-        self.perform(EFFECT_CLICK, STRENGTH_STRONG)
+    pub fn click(&self, strength: i32) -> Result<()> {
+        self.perform(EFFECT_CLICK, strength)
     }
 
     /// One tick, as the system plays it.
-    pub fn tick(&self) -> Result<()> {
-        self.perform(EFFECT_TICK, STRENGTH_LIGHT)
+    pub fn tick(&self, strength: i32) -> Result<()> {
+        self.perform(EFFECT_TICK, strength)
     }
 }
