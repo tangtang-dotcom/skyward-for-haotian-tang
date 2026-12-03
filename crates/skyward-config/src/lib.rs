@@ -929,7 +929,7 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/mnt/vendor/persist/vib-launch.sh",
+                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
             ]
         );
         for s in &cfg.services {
@@ -967,7 +967,7 @@ mod tests {
             (None, Some("/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"))
         );
         assert_eq!(haptics.strength, Strength { lightest: 0.1, strongest: 1.0 }, "the owner found both ends too weak at three quarters, so the slider reaches the top");
-        assert_eq!(haptics.modules, ["cs40l26-core", "cs40l26-i2c"]);
+        assert_eq!(haptics.modules, ["cs40l26-core", "cs40l26-i2c", "adsp_loader_dlkm", "rproc_qcom_common", "q6_dlkm", "qcom_q6v5", "qcom_q6v5_pas", "qcom_sysmon", "qcom-hv-haptics"]);
         assert_eq!(cfg.backup.efs, ["modemst1", "modemst2", "fsg", "fsc", "persist"]);
         assert!(cfg.backup.data_skipped.contains(&"vendor/mitee".to_string()));
         assert!(cfg.wipe.logs.contains(&"/data/vendor/bsplog".to_string()));
@@ -1129,7 +1129,7 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/mnt/vendor/persist/vib-launch.sh",
+                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
             ]
         );
         assert!(cfg.services[0].oneshot, "the settings for after start are made once");
