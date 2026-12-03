@@ -78,6 +78,7 @@ pub struct Haptics {
 impl Haptics {
     /// Open the force-feedback device and read the motor's frequency.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
+        ensure!(!hal_owns(cfg), "the phone's own vibrator HAL owns the motor");
         let (path, dev) = motor()?;
         let hz = match &cfg.resonance {
             Some(file) => resonance(file).unwrap_or_else(|e| {
@@ -168,6 +169,15 @@ impl Haptics {
 /// Play the configured click once at `position`, or the ticks of the screen
 /// going off, saying how strongly and for how long, for trying a motor.
 pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
+    // With the HAL owning the motor, the force-feedback device is not ours to
+    // open: report what a click would be, and let the HAL play it.
+    if hal_owns(cfg) {
+        let length = if ticks { length_of(TICKS_STRENGTH) } else { length_of(position) };
+        let strength = if ticks { TICKS_STRENGTH } else { share(&cfg.strength, position) };
+        let what = if ticks { "ticks" } else { "click" };
+        println!("the phone's own vibrator HAL plays the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
+        return Ok(());
+    }
     let mut haptics = Haptics::open(cfg)?;
     let (what, strength, length) = if ticks {
         ("ticks", TICKS_STRENGTH, haptics.ticks()?)
@@ -196,17 +206,78 @@ pub fn bring_up(cfg: &skyward_config::Haptics, sources: &[String]) -> Result<()>
         reprobe(cfg)?;
     }
     if cfg.modules.iter().any(|m| m.contains("cs40l26")) {
-        for n in 0..=10 {
-            let p = format!("/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/default/init_rom_wavetable");
-            if std::path::Path::new(&p).exists() {
-                if let Err(e) = std::fs::write(&p, b"1") {
-                    let _ = skyward_sys::kmsg(&format!("the motor's ROM waveforms are not initialised at {p}: {e:#}"));
+        bring_up_vibrator_hal();
+        // The ROM wavetable is only re-initialised when the HAL is not going
+        // to own the motor: the HAL plays the tuned waveforms out of that
+        // table, and writing it under the HAL leaves every effect it loads
+        // with no user data (`Failed to get user data` in the kernel log).
+        if cfg.service.is_none() {
+            for n in 0..=10 {
+                let p = format!("/sys/bus/i2c/drivers/cs40l26/0-0043/input/input{n}/default/init_rom_wavetable");
+                if std::path::Path::new(&p).exists() {
+                    if let Err(e) = std::fs::write(&p, b"1") {
+                        let _ = skyward_sys::kmsg(&format!("the motor's ROM waveforms are not initialised at {p}: {e:#}"));
+                    }
                 }
             }
         }
-        bring_up_vibrator_hal();
+    }
+    if let Some(path) = &cfg.service {
+        keep_hal(path);
     }
     Ok(())
+}
+
+/// Whether the phone's own vibrator HAL is the one that plays the motor: it
+/// owns the force-feedback device while it runs, so nothing else may load
+/// effects on it, and a click is the HAL's tuned waveform rather than a
+/// sine the driver makes up.
+pub fn hal_owns(cfg: &skyward_config::Haptics) -> bool {
+    cfg.service.is_some()
+}
+
+/// How long the vibrator HAL is given between being started and being looked
+/// for again.
+const HAL_AGAIN: Duration = Duration::from_millis(20);
+
+/// Where the HAL finds the libraries it loads, as init's service line has
+/// them searched on this phone.
+const HAL_LIBRARIES: &str = "/odm/lib64:/vendor/lib64:/system/lib64";
+
+/// Keep the phone's own vibrator HAL running for as long as the recovery
+/// runs: it is started as the recovery's other programs are, but without
+/// waiting for it, and one that has ended is started again at once rather
+/// than after the second a supervised program waits. The HAL holds the
+/// motor's playing state, so a gap with no HAL is a click skipped.
+fn keep_hal(path: &str) {
+    let path = path.to_string();
+    let _ = std::thread::Builder::new().name("vibrator-hal".into()).spawn(move || {
+        loop {
+            let started = std::process::Command::new(&path)
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                // What init's service line sets for it: the libraries it
+                // loads are found the way the installed system finds them,
+                // and it is told where the motors' nodes are.
+                .env("LD_LIBRARY_PATH", HAL_LIBRARIES)
+                .env("RICHTAP_DEVICE_PATH", "/dev/qcom_haptic")
+                .env("ENV_RICHTAP_CONFIG_PATH", "/odm/etc/aac_richtap.config")
+                .spawn();
+            match started {
+                Ok(mut child) => {
+                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} started, pid {}", child.id()));
+                    let ended = child.wait();
+                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} ended: {ended:?}, starting it again"));
+                }
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("vibrator HAL {path} is not started: {e:#}"));
+                }
+            }
+            std::thread::sleep(HAL_AGAIN);
+        }
+    });
 }
 
 /// TWRP/YARP 做法：设原厂 vibratorfeature HAL 属性、把 cs40l26 校准节点交给 system。
@@ -230,6 +301,31 @@ fn bring_up_vibrator_hal() {
         }
     }
     let _ = skyward_sys::set_prop("vendor.haptic.calibrate.done", "1");
+    // The properties the HAL reads that no build.prop on this phone carries:
+    // the ones the installed system's init has set by the time it starts it.
+    // `resonant_frequency` is the motor's own 130 Hz, the same number
+    // `f0_stored` gives read as Q14.
+    for (name, value) in [
+        ("ro.odm.mm.vibrator.sys_path", "/sys/bus/i2c/drivers/cs40l26/0-0043"),
+        ("ro.odm.mm.vibrator.device_type", "agm"),
+        ("ro.odm.mm.vibrator.cirrus", "true"),
+        ("ro.odm.mm.vibrator.lowPowerMode", "true"),
+        ("ro.odm.mm.vibrator.resonant_frequency", "130"),
+        ("ro.odm.mm.vibrator.slide_effect_protect_time", "20"),
+        ("ro.odm.mm.vibrator.audio_haptic_support", "true"),
+        ("persist.vendor.audio.vibrator.miui_sys_path", "/sys/bus/i2c/drivers/cs40l26/0-0043"),
+        // The strengths the installed system's init sets once it has booted.
+        ("vendor.aihaptic.interaction.transient_intensity", "100"),
+        ("vendor.aihaptic.interaction.transient_sharpness", "56"),
+        ("vendor.aihaptic.interaction.continuous_intensity", "100"),
+        ("vendor.aihaptic.interaction.continuous_sharpness", "56"),
+        ("vendor.aihaptic.warn.transient_intensity", "100"),
+        ("vendor.aihaptic.warn.transient_sharpness", "56"),
+        ("vendor.aihaptic.warn.continuous_intensity", "65"),
+        ("vendor.aihaptic.warn.continuous_sharpness", "56"),
+    ] {
+        let _ = skyward_sys::set_prop(name, value);
+    }
     let _ = std::fs::create_dir_all("/mnt/vendor/persist/haptics");
     for n in 0..=10 {
         for f in ["redc_stored", "f0_stored", "q_stored"] {
@@ -305,8 +401,9 @@ const SWINGS_BETWEEN: (f32, f32) = (20.0, 400.0);
 
 /// The motor's resonant frequency in hertz, from the file the driver says it
 /// in. Qualcomm's counts tenths of a hertz in decimal; Cirrus Logic's
-/// `f0_stored` counts ten-thousandths in hexadecimal. Both are tried and the
-/// one that lands in range is taken.
+/// `f0_stored` is Q14 fixed point in hexadecimal (132.08 Hz reads
+/// `0x00208000`, which is 132.08 × 16384). Every reading is tried and the one
+/// that lands in range is taken.
 fn resonance(file: &str) -> Result<f32> {
     let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
     let raw = text.split_whitespace().next().with_context(|| format!("{file} is empty"))?;
@@ -317,7 +414,9 @@ fn resonance(file: &str) -> Result<f32> {
     }
     .with_context(|| format!("{file} holds {text:?}"))?;
     ensure!(counted > 0, "{file} says the motor swings at 0 Hz");
-    let swept = [counted as f32 / 10_000.0, counted as f32 / 10.0]
+    // Q14 先试：cs40l26 的 `f0_stored` 就是 Q14（0x00208000 → 132.08 Hz），
+    // 而 2129920 / 10000 = 213 Hz 也恰好落在范围里，先试旧的会把频率读错近一倍。
+    let swept = [counted as f32 / 16_384.0, counted as f32 / 10_000.0, counted as f32 / 10.0]
         .into_iter()
         .find(|hz| (SWINGS_BETWEEN.0..=SWINGS_BETWEEN.1).contains(hz));
     swept.with_context(|| format!("{file} says {counted}, which is no frequency these motors swing at"))
@@ -355,6 +454,21 @@ mod tests {
         assert_eq!(period_of(1_000.0), 1_000);
         assert_eq!(period_of(1_000_000.0), 1, "never zero microseconds");
         assert_eq!(period_of(0.0), 1, "a frequency of nothing is still a period");
+    }
+
+    #[test]
+    fn the_motors_own_f0_is_read_as_the_q14_it_is() {
+        let dir = std::env::temp_dir().join(format!("skyward-haptics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f0_stored");
+        // 这颗 cs40l26 的实测值：0x00208000 是 132.08 Hz 的 Q14。
+        std::fs::write(&file, "00208000\n").unwrap();
+        let hz = resonance(file.to_str().unwrap()).unwrap();
+        assert!((hz - 132.08).abs() < 0.01, "read {hz} Hz, not the Q14 132.08");
+        // Qualcomm 的十进制十分之一赫兹照旧。
+        std::fs::write(&file, "1724\n").unwrap();
+        assert!((resonance(file.to_str().unwrap()).unwrap() - 172.4).abs() < 0.01);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

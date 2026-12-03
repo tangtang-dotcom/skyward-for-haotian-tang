@@ -28,9 +28,16 @@ const ALSO: &str = "android.hardware.vibrator.IVibrator/default";
 /// The callback interface the HAL calls when an effect has finished.
 const CALLBACK: &str = "android.hardware.vibrator.IVibratorCallback";
 
+/// The hash the callback interface is frozen at, as the HAL's own copy of it
+/// says: a callback that reports another hash is not the interface the HAL
+/// knows, and it will not call it.
+const CALLBACK_HASH: &str = "c89ccddc3b6396de786662badc42594f02ee4957";
+
 // The interface's methods, numbered in the order it declares them:
 // getCapabilities, off, on, perform.
 const PERFORM: u32 = 4;
+/// `off()`, which stops what is playing and frees the HAL's effect thread.
+const OFF: u32 = 2;
 // AIDL getInterfaceVersion, fixed at the top of the method range.
 const INTERFACE_VERSION: u32 = 0x00ff_ffff;
 
@@ -40,6 +47,10 @@ const EFFECT_TICK: i32 = 2;
 
 /// `onComplete` is the callback's first (and only) method.
 const ON_COMPLETE: u32 = 1;
+
+/// How long an effect is given to play before it is stopped: longer than the
+/// heaviest click the HAL plays, so the stop only ever clears the state.
+const AFTER_PLAY: std::time::Duration = std::time::Duration::from_millis(80);
 
 /// The phone's own vibrator service, reached over the binder, with the
 /// callback the HAL reports completions to.
@@ -68,7 +79,7 @@ impl Object<Binder> for OnComplete {
     }
 
     fn hash(&self) -> &'static str {
-        ""
+        CALLBACK_HASH
     }
 
     fn call(&self, _with: &Binder, code: u32, read: &mut Reader) -> Result<Option<Parcel>, Refusal> {
@@ -122,6 +133,36 @@ impl Vibrator {
         -1
     }
 
+    /// `off()`: stop whatever the HAL is playing. Its `DynamicEffectThread`
+    /// is freed by it, so the click that follows is not skipped as "still
+    /// playing" (TWRP's `*_FIX_OFF` does the same). A failure is ignored: it
+    /// is only a reset.
+    fn stop(&self, handle: &Handle<'_>) {
+        if let Ok(reply) = handle.transact(OFF, &Parcel::call(INTERFACE)) {
+            let mut read = reply.read();
+            let _ = status::ok(&mut read);
+        }
+    }
+
+    /// Stop once the effect has had time to play: on the binder this vibrator
+    /// already serves through, in a thread of its own, so the page never
+    /// waits for it and no second binder competes with the first.
+    fn stop_after(&self) {
+        let binder = self.binder.clone();
+        let _ = std::thread::Builder::new().name("vibrator-off".into()).spawn(move || {
+            std::thread::sleep(AFTER_PLAY);
+            for name in [NAME, ALSO] {
+                if let Ok(Some(handle)) = service::find(&binder, name) {
+                    if let Ok(reply) = handle.transact(OFF, &Parcel::call(INTERFACE)) {
+                        let mut read = reply.read();
+                        let _ = status::ok(&mut read);
+                    }
+                    break;
+                }
+            }
+        });
+    }
+
     /// One `perform`, with the callback attached. `three` picks the newer
     /// `(Effect, EffectStrength, callback)` shape over the v1 `(Effect,
     /// callback)` one.
@@ -159,10 +200,17 @@ impl Vibrator {
                 version = self.interface_version(&handle);
                 self.version.store(version, Ordering::Relaxed);
             }
+            // The HAL's DynamicEffectThread plays one effect at a time and is
+            // freed only when the effect it holds has completed. Stopping
+            // first is what TWRP's `TW_SUPPORT_INPUT_AIDL_HAPTICS_FIX_OFF`
+            // does: it makes the HAL end whatever it believes is playing,
+            // calling the callback it was given, so the click that follows is
+            // played rather than skipped.
+            self.stop(&handle);
             // v2+ takes the strength; a v1 service (this phone) takes only the
             // effect and the callback. When the version is unknown, try v1
             // first and fall back to the three-argument shape.
-            match version {
+            let played = match version {
                 v if v >= 2 => self.call(&handle, effect, strength, true),
                 1 => self.call(&handle, effect, strength, false),
                 _ => match self.call(&handle, effect, strength, false) {
@@ -171,7 +219,14 @@ impl Vibrator {
                         .call(&handle, effect, strength, true)
                         .map_err(|three| anyhow::anyhow!("2-arg ({two:#}); 3-arg ({three:#})")),
                 },
+            };
+            // And once more after it has played, so the thread is free even if
+            // the HAL never called the callback (the callback is oneway, and a
+            // HAL that has gone leaves it unanswered).
+            if played.is_ok() {
+                self.stop_after();
             }
+            played
         })();
         match &outcome {
             Ok(()) => {

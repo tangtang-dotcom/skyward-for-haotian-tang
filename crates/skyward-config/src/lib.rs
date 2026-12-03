@@ -245,6 +245,14 @@ pub struct Haptics {
     /// its probe for want of one makes no force-feedback device either.
     #[serde(default)]
     pub firmware: Vec<Firmware>,
+    /// The phone's own vibrator HAL, by the path of its program, on phones
+    /// whose click is the system's tuned waveform rather than a sine the
+    /// driver makes up. It is started when the recovery comes up, and started
+    /// again straight away whenever it ends: it is the HAL that holds the
+    /// motor's playing state, and a HAL that has gone leaves the next click
+    /// to be skipped.
+    #[serde(default)]
+    pub service: Option<String>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on
@@ -929,15 +937,14 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
             ]
         );
         for s in &cfg.services {
             assert_eq!(s.libraries[..2], ["/system/lib64", "/vendor/lib64"], "{} loads the recovery's own libraries first", s.path);
             assert_eq!(s.ready_hardware_service, None, "{} is of the newer kind", s.path);
         }
-        let [post_boot, listeners, mink, opener, keymint, gatekeeper, element, omapi, weaver, boot, _vibrator] = &cfg.services[..] else {
-            panic!("eleven programs")
+        let [post_boot, listeners, mink, opener, keymint, gatekeeper, element, omapi, weaver, boot] = &cfg.services[..] else {
+            panic!("ten programs")
         };
         assert!(post_boot.oneshot, "the system's own settings for after start are made once");
         assert_eq!(post_boot.args, ["/vendor/bin/init.kernel.post_boot.sh"]);
@@ -1129,7 +1136,6 @@ mod tests {
                 "/system/bin/se_omapi",
                 "/odm/bin/hw/android.hardware.weaver-service.thales",
                 "/vendor/bin/hw/android.hardware.boot-service.qti",
-                "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service",
             ]
         );
         assert!(cfg.services[0].oneshot, "the settings for after start are made once");

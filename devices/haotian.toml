@@ -223,17 +223,6 @@ ready_service = "android.hardware.boot.IBootControl/default"
 user = "root"
 groups = ["root"]
 
-# The phone's own vibrator HAL: it drives the motor through libaachaptics with
-# the motor's calibration, so a click is the system's tuned waveform rather
-# than a bare sine. No `ready_service` here on purpose — a build whose vendor
-# stack will not start it must not hold up the recovery; the UI falls back to
-# the motor's own click until (and unless) it registers.
-[[service]]
-path = "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service"
-libraries = ["/system/lib64", "/vendor/lib64", "/odm/lib64"]
-user = "system"
-groups = ["system", "input", "audio"]
-
 # WLAN: the peach node in the device tree, driven by qca_cld3_peach_v2, the
 # one of the two Peach drivers this build loads. The driver asks the cnss
 # platform device for its firmware, and waits there until that device is told
@@ -301,6 +290,9 @@ recovery = "657f3bed0afa0be2a9dbc07ed3d511c6acda4f82c2c5c99983b9c86d7d9358b7"
 # 用内核驱动自带的 RAM 波形（cs40l26.bin 载入的 43 个本机调校波形）做点击，比正弦更接近原厂手感；载入失败会自动退回正弦。
 modules = ["cs40l26-core", "cs40l26-i2c", "adsp_loader_dlkm", "rproc_qcom_common", "q6_dlkm", "qcom_q6v5", "qcom_q6v5_pas", "qcom_sysmon", "qcom-hv-haptics"]
 resonance = "/sys/bus/i2c/devices/0-0043/input/input6/calibration/f0_stored"
+# 原厂震动 HAL：由这个模块自己守护（退出一瞬就重启），不走 services 的
+# 1 秒重启间隔，也不占 recovery 启动的等待。
+service = "/odm/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service"
 firmware = [
     { name = "cs40l26.wmfw", path = "/odm/firmware/cs40l26.wmfw" },
     { name = "cs40l26.bin", path = "/odm/firmware/cs40l26.bin" },

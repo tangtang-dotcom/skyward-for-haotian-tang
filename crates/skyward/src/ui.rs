@@ -4,7 +4,7 @@ use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::fetch;
-use crate::haptics::Haptics;
+use crate::haptics::{self, Haptics};
 #[cfg(target_os = "android")]
 use crate::vibrator::Vibrator;
 use crate::relabel;
@@ -1495,7 +1495,10 @@ impl<'a> Pages<'a> {
         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
-        let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
+        // The phone's own vibrator HAL owns the motor where it is configured:
+        // opening the force-feedback device beside it would take the effect
+        // slots the HAL plays through, and its clicks would stop.
+        let haptics = cfg.haptics.as_ref().filter(|h| !haptics::hal_owns(h)).map(Haptics::open).transpose()?;
         #[cfg(target_os = "android")]
         let vibrator = Vibrator::open().ok();
         let backlight = Backlight::open()?;
